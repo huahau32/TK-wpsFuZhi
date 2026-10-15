@@ -1,0 +1,59 @@
+{
+  "manifest_version": 3,
+  "name": "FastMoss/郑和/Kalodata商品信息一键复制",
+  "version": "4.2.0",
+  "description": "在FastMoss、郑和数据与Kalodata商品详情页一键复制【产品ID + 主图 + TikTok二维码 + 产品标题】，直接粘贴到WPS/Excel表格",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "clipboardWrite",
+    "activeTab",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://*.fastmoss.com/*",
+    "https://*.500fd.com/*",
+    "https://*.byteimg.com/*",
+    "https://*.uscdn.com/*",
+    "https://*.tiktok.com/*",
+    "https://*.zhenghedata.com/*",
+    "https://*.zhenghedata.com.br/*",
+    "https://*.kalodata.com/*",
+    "https://img.kalocdn.com/*",
+    "https://img.kalowave.cn/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.fastmoss.com/*",
+        "http://*.fastmoss.com/*",
+        "https://*.zhenghedata.com/*",
+        "https://*.zhenghedata.com.br/*",
+        "https://*.kalodata.com/*"
+      ],
+      "js": [
+        "lib/qrcode.js",
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "商品信息一键复制",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  }
+}

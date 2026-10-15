@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>商品信息一键复制（FastMoss/郑和/Kalodata）</title>
+  <style>
+    body {
+      width: 280px;
+      margin: 0;
+      padding: 16px;
+      font-family: 'Microsoft YaHei', 'PingFang SC', Arial, sans-serif;
+      color: #1f2937;
+      background: #f8fafc;
+    }
+    h1 {
+      font-size: 15px;
+      margin: 0 0 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    h1 img { width: 22px; height: 22px; border-radius: 5px; }
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 12px;
+      margin-bottom: 12px;
+    }
+    .switch-row .info { line-height: 1.4; }
+    .switch-row .title { font-size: 14px; font-weight: 600; }
+    .switch-row .desc { font-size: 12px; color: #6b7280; }
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 42px;
+      height: 24px;
+      flex-shrink: 0;
+    }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      inset: 0;
+      background: #d1d5db;
+      border-radius: 999px;
+      transition: background 0.2s ease;
+    }
+    .slider::before {
+      content: '';
+      position: absolute;
+      height: 18px;
+      width: 18px;
+      left: 3px;
+      top: 3px;
+      background: #ffffff;
+      border-radius: 50%;
+      transition: transform 0.2s ease;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.25);
+    }
+    .switch input:checked + .slider { background: #4f7cff; }
+    .switch input:checked + .slider::before { transform: translateX(18px); }
+    .steps { font-size: 13px; line-height: 1.9; color: #374151; }
+    .steps b { color: #4f7cff; }
+    .tip {
+      margin-top: 10px;
+      padding: 8px 10px;
+      background: #eef2ff;
+      border-radius: 8px;
+      font-size: 12px;
+      color: #4338ca;
+      line-height: 1.6;
+    }
+    .footer {
+      margin-top: 10px;
+      font-size: 11px;
+      color: #9ca3af;
+    }
+  </style>
+</head>
+<body>
+  <h1><img src="icons/icon48.png" alt="" /> 商品信息一键复制</h1>
+  <div class="switch-row">
+    <div class="info">
+      <div class="title">复制按钮</div>
+      <div class="desc">在商品页显示「复制商品」按钮</div>
+    </div>
+    <label class="switch">
+      <input type="checkbox" id="toggle" />
+      <span class="slider"></span>
+    </label>
+  </div>
+  <div class="switch-row">
+    <div class="info">
+      <div class="title">标题安全模式</div>
+      <div class="desc">默认开启：重音转普通字母（Não→Nao），彻底避免乱码；关闭则保留完整重音（你的WPS可能显示异常）</div>
+    </div>
+    <label class="switch">
+      <input type="checkbox" id="safeTitleToggle" checked />
+      <span class="slider"></span>
+    </label>
+  </div>
+  <div class="steps">
+    1. 打开任意 FastMoss / 郑和数据 / Kalodata <b>商品详情页</b><br />
+    2. 点击右下角 <b>「复制商品」</b> 按钮<br />
+    3. 到 WPS / Excel 里按 <b>Ctrl+V</b> 粘贴<br />
+    <br />
+    一次复制 4 列：<br />
+    产品ID · 图片 · 二维码 · 产品标题
+  </div>
+  <div class="tip">
+    💡 WPS粘贴后如想图片跟随单元格，可选中图片后使用 WPS 的「图片嵌入单元格」功能（表格上方浮动工具条或右键菜单）。
+  </div>
+  <div class="footer">仅适用于 FastMoss / 郑和数据 / Kalodata 商品详情页</div>
+  <script src="popup.js"></script>
+</body>
+</html>

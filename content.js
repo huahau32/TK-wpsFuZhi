@@ -1,0 +1,935 @@
+// FastMoss/郑和/Kalodata 商品信息一键复制 - 内容脚本 v4.2
+// 在 FastMoss / 郑和数据(tk.zhenghedata.com) / Kalodata(kalodata.com) 商品详情页右下角显示悬浮按钮，
+// 点击后提取【产品ID + 主图 + TikTok二维码 + 产品标题】并写入剪贴板（HTML表格格式），
+// 可直接粘贴到 WPS/Excel 表格。
+// v4.2: 两阶段写入（先安全文本保底、再完整表格覆盖）+ 图片/二维码内存缓存（同商品秒出）+ 即时toast反馈；
+//       备用路径不再复制HTML(避免CF_TEXT按GBK解码导致ô→么、ê→锚乱码)。
+
+(function () {
+  'use strict';
+
+  const IS_FASTMOSS = /fastmoss\./.test(location.hostname);
+  const IS_ZHENGHE = /zhenghedata\./.test(location.hostname);
+  const IS_KALODATA = /kalodata\./.test(location.hostname);
+
+  // 只在商品详情页启用：FastMoss /detail/数字 或 /product/数字；郑和数据 /product/xxx?id=数字；Kalodata /product/detail?id=数字
+  const isDetailPage =
+    (IS_FASTMOSS && (/\/detail\/\d+/.test(location.pathname) || /\/product\/\d+/.test(location.pathname))) ||
+    (IS_ZHENGHE && /id=\d{10,}/.test(location.search)) ||
+    (IS_KALODATA && /\/product\/detail/.test(location.pathname) && /id=\d{10,}/.test(location.search));
+  if (!isDetailPage) {
+    return;
+  }
+
+  const BTN_ID = 'fm-copy-float-btn';
+  const TOAST_ID = 'fm-copy-toast';
+
+  // ---------- 提取逻辑 ----------
+
+  function getProductId() {
+    // 郑和数据 / Kalodata：URL 的 id 参数（就是 TikTok 商品 ID）
+    if (IS_ZHENGHE || IS_KALODATA) {
+      const m = location.search.match(/[?&]id=(\d+)/);
+      if (m) return m[1];
+    }
+    const mm = location.pathname.match(/\/detail\/(\d+)/);
+    if (mm) return mm[1];
+    const a = document.querySelector('a[href*="tiktok.com/view/product"], a[href*="shop.tiktok.com"]');
+    if (a) {
+      const m2 = a.href.match(/product\/(\d+)/);
+      if (m2) return m2[1];
+    }
+    return '';
+  }
+
+  function cleanTitleSuffix(t) {
+    return String(t || '')
+      .replace(/\s*[|｜]\s*FastMoss.*$/i, '')
+      .replace(/\s*TikTok[^\n]*$/i, '')
+      .replace(/[|｜\-–—]\s*.*(TikTok|FastMoss).*$/i, '')
+      .replace(/[\s|｜\-–—]+$/i, '')
+      .trim();
+  }
+
+  // ---------- 优先使用 FastMoss 自带「复制商品」按钮的标题 ----------
+
+  // 在页面上找 FastMoss 的「复制商品」按钮（位于 TikTok 扫码弹窗内）
+  function findFastMossCopyBtn() {
+    const els = [...document.querySelectorAll('button, [role="button"], div, span, a')];
+    for (const el of els) {
+      const t = (el.textContent || '').trim();
+      if (t === '复制商品' && el.children.length <= 4) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 20 && r.height > 15) return el;
+      }
+    }
+    return null;
+  }
+
+  // 点击 FastMoss 复制按钮，拦截并读取它写入剪贴板的内容
+  async function captureFastMossCopyText() {
+    const btn = findFastMossCopyBtn();
+    if (!btn) return '';
+
+    const captured = [];
+    const origWrite = navigator.clipboard && navigator.clipboard.write
+      ? navigator.clipboard.write.bind(navigator.clipboard)
+      : null;
+    if (origWrite) {
+      navigator.clipboard.write = async (items) => {
+        captured.push(items);
+        return origWrite(items);
+      };
+    }
+    const origExec = document.execCommand.bind(document);
+    document.execCommand = function (cmd, ui, val) {
+      if (cmd === 'copy' || cmd === 'cut') {
+        let selText = '';
+        try {
+          selText = (window.getSelection() || {}).toString() || '';
+        } catch (e) { /* ignore */ }
+        captured.push({ exec: true, selText });
+      }
+      return origExec(cmd, ui, val);
+    };
+
+    btn.click();
+    await new Promise((r) => setTimeout(r, 500));
+
+    if (origWrite) navigator.clipboard.write = origWrite;
+    document.execCommand = origExec;
+
+    let text = '';
+    for (const item of captured) {
+      if (!item) continue;
+      // execCommand 路径：直接取选中的文本
+      if (item.exec) {
+        if (item.selText && item.selText.length > text.length) text = item.selText;
+        continue;
+      }
+      // Clipboard API 路径
+      try {
+        const clipItem = item[0];
+        if (clipItem && clipItem.getType) {
+          for (const type of ['text/html', 'text/plain']) {
+            try {
+              const blob = await clipItem.getType(type);
+              const t = await blob.text();
+              if (t && t.length > text.length) text = t;
+            } catch (e) { /* 该类型不存在则跳过 */ }
+          }
+        }
+      } catch (e) { /* 跳过 */ }
+    }
+    return text;
+  }
+
+  // 从 FastMoss 复制按钮复制的原文中取标题：
+  // 不含链接 → 整段就是标题，原样返回（不改写）
+  // 含链接 → 去掉链接行，剩余部分原样返回
+  function extractTitleFromCopyText(text) {
+    if (!text) return '';
+    const plain = String(text)
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!plain) return '';
+    // 整段不含链接：原样作为标题
+    if (!/https?:\/\//i.test(plain)) return plain;
+    // 含链接：拆行/拆段，去掉链接行，保留其余部分
+    const parts = plain.split(/[\n\r\t]/).map((s) => s.trim()).filter(Boolean);
+    const kept = parts
+      .filter((p) => !/^https?:\/\//i.test(p))
+      .map((p) => p.replace(/https?:\/\/\S+/g, '').trim())
+      .filter(Boolean);
+    return kept.join(' ').trim() || plain.replace(/https?:\/\/\S+/g, '').trim();
+  }
+
+  // 页面标题容器选择器（FastMoss 不同商品页结构不同，全部收集）：
+  // - div.paragraph-text（部分页面标题直接在这个 div 里，overflow-hidden 只是 CSS 截断显示，textContent 完整）
+  // - div.paragraph-text 内的 span.text-line-clamp（可展开的完整标题）
+  // - 独立的 span.text-line-clamp
+  // - h1 主标题
+  const TITLE_SELECTORS = [
+    'div[class*="paragraph-text"]',
+    'div[class*="paragraph-text"] span[class*="text-line-clamp"]',
+    'span[class*="text-line-clamp"][class*="content"]',
+    'h1',
+  ];
+
+  // 等待页面标题元素渲染完成（FastMoss 是 SPA，标题可能延迟加载，最多等 1.5 秒）
+  async function waitForTitleEl() {
+    for (let i = 0; i < 15; i++) {
+      const found = TITLE_SELECTORS.some((s) => document.querySelector(s));
+      if (found) return;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+
+  // 已知的页面 UI 提示语（不是标题），收集 div.paragraph-text 时过滤掉
+  const UI_NOISE = ['关于当前商品', '帮你分析', 'FastMoss AGENT', 'TikTok扫码', '手机TikTok扫一扫', '商品搜索', '商品简介'];
+
+  // 标题：优先页面完整标题容器（h1 → span → div容器），
+  // 再 og/title 兜底，最后才 FastMoss 复制按钮（它复制的标题可能被页面截断）
+  async function getTitle() {
+    // 郑和数据：标题在 .title-box（所见即所得，含中文/葡语/越南语按页面语言显示）
+    if (IS_ZHENGHE) {
+      for (let i = 0; i < 15; i++) {
+        const el = document.querySelector('.detail-info-right .title-box') || document.querySelector('.title-box');
+        if (el) {
+          const t = (el.textContent || '').trim();
+          if (t) return { title: t, fromFastMoss: false };
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const og = document.querySelector('meta[property="og:title"]');
+      const ct = og && og.content ? cleanTitleSuffix(og.content) : cleanTitleSuffix(document.title);
+      return { title: ct, fromFastMoss: false };
+    }
+
+    // Kalodata：主标题在详情页信息区的加粗大字号 div（所见即所得）
+    if (IS_KALODATA) {
+      const sels = [
+        'div.max-w-full.text-\\[24px\\].leading-\\[32px\\].text-base-default.text-ellipsis1.font-bold',
+        'div.whitespace-nowrap.text-ellipsis.line-clamp-1',
+      ];
+      for (let i = 0; i < 15; i++) {
+        for (const s of sels) {
+          const el = document.querySelector(s);
+          if (el) {
+            const t = (el.textContent || '').trim();
+            if (t && t.length >= 5) return { title: t, fromFastMoss: false };
+          }
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const og = document.querySelector('meta[property="og:title"]');
+      const ct = og && og.content ? cleanTitleSuffix(og.content) : cleanTitleSuffix(document.title);
+      return { title: ct, fromFastMoss: false };
+    }
+
+    const candidates = [];
+
+    // 1) 等待标题元素渲染后，收集标题容器文本（div.paragraph-text / span.text-line-clamp / h1）
+    await waitForTitleEl();
+    const seenEl = new Set();
+    for (const s of TITLE_SELECTORS) {
+      document.querySelectorAll(s).forEach((el) => {
+        if (seenEl.has(el)) return;
+        seenEl.add(el);
+        const t = (el.textContent || '').trim();
+        if (!t) return;
+        // div.paragraph-text 匹配了侧边栏菜单等非标题容器，过滤 UI 提示语
+        if (UI_NOISE.some((n) => t.startsWith(n))) return;
+        const isH1 = el.tagName === 'H1';
+        const isSpan = el.tagName === 'SPAN';
+        candidates.push({ t, weight: isH1 ? 0 : isSpan ? 1 : 2 });
+      });
+    }
+
+    // 2) og:title / document.title（清理后缀，权重低）
+    const og = document.querySelector('meta[property="og:title"]');
+    if (og && og.content) {
+      const ct = cleanTitleSuffix(og.content);
+      if (ct) candidates.push({ t: ct, weight: 3 });
+    }
+    const dt = cleanTitleSuffix(document.title);
+    if (dt) candidates.push({ t: dt, weight: 3 });
+
+    // 3) FastMoss 复制按钮复制的内容（权重最低，仅当页面标题容器缺失时才兜底）
+    let fastMossText = '';
+    try {
+      fastMossText = extractTitleFromCopyText(await captureFastMossCopyText());
+    } catch (e) { /* 忽略 */ }
+
+    // 去重（同一标题被 h1/span/div 重复收集时，保留权重最优的版本）+ 过滤无效项
+    const seenMap = new Map();
+    for (const c of candidates) {
+      if (!c.t || c.t.length < 5 || /^https?:\/\//i.test(c.t)) continue;
+      if (!seenMap.has(c.t) || c.weight < seenMap.get(c.t).weight) {
+        seenMap.set(c.t, c);
+      }
+    }
+    const unique = [...seenMap.values()];
+
+    if (!unique.length) {
+      // 页面无任何标题容器：用 FastMoss 复制按钮内容兜底
+      if (fastMossText && fastMossText.length >= 5) {
+        return { title: fastMossText, fromFastMoss: true };
+      }
+      return { title: '', fromFastMoss: false };
+    }
+
+    // 同一优先级内取最长 = 最完整
+    const best = unique.sort((a, b) => a.weight - b.weight || b.t.length - a.t.length)[0];
+    return { title: best.t, fromFastMoss: false };
+  }
+
+  // FastMoss 的图片 URL 带 ~tplv 处理参数，去掉后原图可能 404，因此直接保留原样
+  function cleanImageUrl(url) {
+    return url || '';
+  }
+
+  function getMainImage() {
+    // Kalodata：主图是 div 的 background-image（img.kalocdn.com / img.kalowave.cn），取面积最大的那张
+    if (IS_KALODATA) {
+      const els = document.querySelectorAll('.kalo_border.cursor-zoom-in');
+      let best = '';
+      let bestArea = 0;
+      for (const el of els) {
+        const b = getComputedStyle(el).backgroundImage;
+        const m = b && b.match(/url\(["']?(.*?)["']?\)/);
+        if (!m || !m[1]) continue;
+        const r = el.getBoundingClientRect();
+        const area = (r.width || 0) * (r.height || 0);
+        if (area > bestArea) {
+          bestArea = area;
+          best = m[1];
+        }
+      }
+      if (best) return cleanImageUrl(best);
+    }
+    // 郑和数据：主图在 .detail-info-left 的 img（image.zhenghedata.com 允许跨域）
+    if (IS_ZHENGHE) {
+      const img = document.querySelector('.detail-info-left img.ant-image-img')
+        || document.querySelector('.detail-info-right .image-box img')
+        || document.querySelector('.detail-info-left img');
+      if (img) {
+        const src = img.currentSrc || img.src || '';
+        return cleanImageUrl(src) || src;
+      }
+    }
+    // 优先：商品图（tt_product / product 域名下）
+    const candidates = [...document.querySelectorAll('img[src*="tt_product"], img[src*="/product/"]')];
+    if (candidates.length) {
+      candidates.sort((a, b) => {
+        const ar = a.getBoundingClientRect();
+        const br = b.getBoundingClientRect();
+        return br.width * br.height - ar.width * ar.height;
+      });
+      const best = candidates[0];
+      const src = best.currentSrc || best.src || '';
+      return cleanImageUrl(src) || src;
+    }
+    // 兜底：页面中最大的非图标图片
+    const all = [...document.querySelectorAll('img')].filter((i) => {
+      const s = i.src || '';
+      return (
+        s.startsWith('http') &&
+        !s.includes('logo') &&
+        !s.endsWith('.svg') &&
+        !s.includes('openIcon') &&
+        !s.includes('illustrate') &&
+        !s.includes('guest.png') &&
+        !s.includes('regions/')
+      );
+    });
+    all.sort((a, b) => {
+      const ar = a.getBoundingClientRect();
+      const br = b.getBoundingClientRect();
+      return br.width * br.height - ar.width * ar.height;
+    });
+    for (const img of all) {
+      if ((img.naturalWidth || img.getBoundingClientRect().width) >= 150) {
+        const src = img.currentSrc || img.src || '';
+        return cleanImageUrl(src) || src;
+      }
+    }
+    return '';
+  }
+
+  function getQrLink(id) {
+    const a = document.querySelector('a[href*="tiktok.com/view/product"], a[href*="shop.tiktok.com"]');
+    let link = '';
+    if (a && /product\/\d+/.test(a.href)) link = a.href;
+    else if (id) link = 'https://shop.tiktok.com/view/product/' + id + '?region=BR&locale=en&source=agency';
+    // 清理双斜杠
+    link = link.replace('shop.tiktok.com//', 'shop.tiktok.com/');
+    return link;
+  }
+  // ---------- 图片处理 ----------
+
+  // 通过后台脚本下载图片（扩展权限，绕开跨域）并转 base64
+  function fetchImageAsDataUrl(url) {
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage({ type: 'fetch-image', url }, (resp) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+          return;
+        }
+        if (resp && resp.ok && resp.dataUrl) {
+          resolve(resp.dataUrl);
+        } else {
+          reject(new Error((resp && resp.error) || '图片下载失败'));
+        }
+      });
+    });
+  }
+
+  // 图片/二维码内存缓存：同一商品重复点击秒出，不用重新下载图片
+  const imgDataCache = new Map();
+  const qrCache = new Map();
+
+  // 优先页面直连下载（FastMoss/郑和数据图片允许跨域），失败再走扩展后台
+  async function getImageDataUrl(url) {
+    try {
+      const res = await fetch(url, { credentials: 'omit', cache: 'force-cache' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const blob = await res.blob();
+      if (!blob.type.startsWith('image/')) throw new Error('非图片响应');
+      return await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = () => reject(new Error('图片读取失败'));
+        fr.readAsDataURL(blob);
+      });
+    } catch (e) {
+      try {
+        return await fetchImageAsDataUrl(url);
+      } catch (e2) {
+        throw new Error('图片下载失败：' + (e2 && e2.message ? e2.message : e2));
+      }
+    }
+  }
+
+  // 保持原图尺寸、高画质输出（仅做格式统一为 JPEG，不缩小尺寸）
+  function normalizeImage(dataUrl, quality) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const w = img.naturalWidth;
+        const h = img.naturalHeight;
+        if (!w || !h) {
+          resolve(dataUrl);
+          return;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        try {
+          resolve(canvas.toDataURL('image/jpeg', quality || 0.95));
+        } catch (e) {
+          resolve(dataUrl); // 画布被污染时退回原图
+        }
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  }
+
+  async function getMainImageDataUrl() {
+    const url = getMainImage();
+    if (!url) return '';
+    // 缓存命中：同一商品二次点击直接秒出
+    if (imgDataCache.has(url)) return imgDataCache.get(url);
+    try {
+      const raw = await getImageDataUrl(url);
+      const result = await normalizeImage(raw, 0.95);
+      imgDataCache.set(url, result);
+      return result;
+    } catch (e) {
+      console.warn('[FM-Copy] 主图下载失败，使用原链接：', e);
+      return url; // 兜底：直接用原 URL，WPS 联网时可显示
+    }
+  }
+
+  // 用内置库生成二维码 PNG（300x300，清晰）；同链接缓存，重复点击秒出
+  function makeQrPng(text) {
+    if (qrCache.has(text)) return Promise.resolve(qrCache.get(text));
+    return new Promise((resolve) => {
+      try {
+        const qr = qrcode(0, 'M');
+        qr.addData(text, 'Byte');
+        qr.make();
+        const gifDataUrl = qr.createDataURL(4, 4);
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const size = 300;
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, size, size);
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(img, 0, 0, size, size);
+            const out = canvas.toDataURL('image/png');
+            qrCache.set(text, out);
+            resolve(out);
+          } catch (e) {
+            resolve(gifDataUrl);
+          }
+        };
+        img.onerror = () => {
+          qrCache.set(text, gifDataUrl);
+          resolve(gifDataUrl);
+        };
+        img.src = gifDataUrl;
+      } catch (e) {
+        resolve('');
+      }
+    });
+  }
+
+  // ---------- 组装 ----------
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      // 非 ASCII 字符（重音字母、中文等）转成数字实体 &#xxx;，
+      // 实体是纯 ASCII，无论 WPS/Excel 用什么编码解码都不会乱码
+      .replace(/[^\x00-\x7F]/g, (c) => '&#' + c.charCodeAt(0) + ';');
+  }
+
+  // 只输出一行数据（ID、图片、二维码、标题 4 个单元格），不含表头
+  // 不指定字体，让 WPS/Excel 使用默认字体，避免字体显示差异
+  // 用完整 HTML 文档 + <meta charset="utf-8"> 声明编码
+  // ID 列用 mso-number-format 强制文本，避免 WPS/Excel 把19位数字当数值丢精度
+  // safeTitle=true 时标题用纯 ASCII（拉丁重音转无重音），任何编码都不乱；false 时用数字实体保留完整重音
+  function buildHtml(data, safeTitle) {
+    const titleCell = safeTitle ? esc(plainSafe(data.title)) : esc(data.title);
+    const table =
+      '<table border="0" cellpadding="4" cellspacing="0" style="border-collapse:collapse;">' +
+      '<tr>' +
+      '<td style="mso-number-format:\'\\@\';padding:4px;border:1px solid #cccccc;text-align:center;white-space:nowrap;">' + esc(data.id) + '</td>' +
+      '<td style="padding:4px;border:1px solid #cccccc;text-align:center;">' +
+      (data.imgDataUrl ? '<img src="' + data.imgDataUrl + '" width="120" height="120" style="object-fit:contain;" />' : '') +
+      '</td>' +
+      '<td style="padding:4px;border:1px solid #cccccc;text-align:center;">' +
+      (data.qrDataUrl ? '<img src="' + data.qrDataUrl + '" width="100" height="100" />' : '') +
+      '</td>' +
+      '<td style="padding:4px;border:1px solid #cccccc;">' + titleCell + '</td>' +
+      '</tr>' +
+      '</table>';
+    return (
+      '<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body>' +
+      table +
+      '</body></html>'
+    );
+  }
+
+  // execCommand 兜底专用 HTML：ID 加零宽空格强制文本（该路径不保留 mso-number-format）、
+  // 标题纯 ASCII（该路径会还原实体并可能按 GBK 编码，必须用安全字符）
+  function buildSafeHtml(data) {
+    const table =
+      '<table border="0" cellpadding="4" cellspacing="0" style="border-collapse:collapse;">' +
+      '<tr>' +
+      '<td style="mso-number-format:\'\\@\';padding:4px;border:1px solid #cccccc;text-align:center;white-space:nowrap;">' + esc('\u200B' + data.id) + '</td>' +
+      '<td style="padding:4px;border:1px solid #cccccc;text-align:center;">' +
+      (data.imgDataUrl ? '<img src="' + data.imgDataUrl + '" width="120" height="120" style="object-fit:contain;" />' : '') +
+      '</td>' +
+      '<td style="padding:4px;border:1px solid #cccccc;text-align:center;">' +
+      (data.qrDataUrl ? '<img src="' + data.qrDataUrl + '" width="100" height="100" />' : '') +
+      '</td>' +
+      '<td style="padding:4px;border:1px solid #cccccc;">' + esc(plainSafe(data.title)) + '</td>' +
+      '</tr>' +
+      '</table>';
+    return (
+      '<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body>' +
+      table +
+      '</body></html>'
+    );
+  }
+
+  function buildPlainText(data) {
+    // 文本通道：ID 前置零宽空格强制文本格式（避免纯文本粘贴时被当数字变科学计数法）
+    return ['\u200B' + data.id, plainSafe(data.title), data.imgUrl, data.qrLink].join('\t');
+  }
+
+  // ---------- 剪贴板 ----------
+
+  // 纯文本通道的安全化处理：
+  // - 拉丁重音（葡语 ê/ç、越南语 ư/ả 等）转纯 ASCII（Tênis→Tenis），
+  //   避免中文 Windows 某些程序按 GBK 解码 UTF-8 字节时出现乱码（ê→锚、ç→莽）；
+  // - 中文及中文标点保留（GBK/UTF-16 都支持中文，不能像重音那样剥离）。
+  // 表格通道(text/html)不受影响，保留完整重音字符。
+  function plainSafe(s) {
+    return String(s == null ? '' : s)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^\x00-\x7F\u4e00-\u9fa5\u3000-\u303f\uff00-\uffef\u2014\u2018\u2019\u201c\u201d\u2026]/g, '');
+  }
+
+  async function writeClipboard(html, text, fallbackHtml) {
+    // 方案1（优先）：async ClipboardItem。
+    // 注意：ClipboardItem 的 type 必须是标准 MIME 且不能带 charset 参数，
+    // 否则构造抛错会回退到 execCommand（该路径会丢失 mso-number-format 导致 ID 变科学计数法）。
+    // text/html：数字实体 + mso-number-format（表格粘贴完整重音、ID 文本格式）；
+    // text/plain：安全化（纯文本粘贴永不乱码）。
+    try {
+      if (navigator.clipboard && window.ClipboardItem) {
+        const item = new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([plainSafe(text)], { type: 'text/plain' }),
+        });
+        await navigator.clipboard.write([item]);
+        return;
+      }
+      throw new Error('no-async-clipboard');
+    } catch (e) {
+      // 方案2（兜底）：execCommand 复制「安全版 HTML」——图片/二维码(base64 ASCII)+ID零宽+纯ASCII标题。
+      // 该路径会还原实体并可能按 GBK 写 CF_TEXT，所以必须用安全字符，绝不产生乱码。
+      if (fallbackHtml && copyViaExecCommand(fallbackHtml)) return;
+      throw new Error('剪贴板写入失败');
+    }
+  }
+
+  // 浏览器原生选区复制：把安全版 HTML 放入隐藏可编辑区，选中后 execCommand('copy')
+  function copyViaExecCommand(html) {
+    try {
+      const holder = document.createElement('div');
+      holder.setAttribute('contenteditable', 'true');
+      holder.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      holder.innerHTML = html;
+      document.body.appendChild(holder);
+      const range = document.createRange();
+      range.selectNodeContents(holder);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      const ok = document.execCommand('copy');
+      sel.removeAllRanges();
+      holder.remove();
+      return ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // 阶段1：点击后立即把「安全文本版」写入剪贴板（保底）。
+  // 文本版只含：零宽空格+ID、安全化标题（拉丁重音转ASCII、中文保留）、TikTok链接。
+  // 无论 async 还是 execCommand、无论 WPS/记事本按什么编码读，都不会乱码。
+  async function writeTextOnly(data) {
+    const text = ['\u200B' + data.id, plainSafe(data.title), data.qrLink].join('\t');
+    try {
+      if (navigator.clipboard && window.ClipboardItem) {
+        await navigator.clipboard.write([
+          new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }) }),
+        ]);
+        return;
+      }
+      throw new Error('no-async-clipboard');
+    } catch (e) {
+      if (!copyTextViaExec(text)) throw new Error('剪贴板写入失败');
+    }
+  }
+
+  // 纯文本 execCommand 兜底（textarea 选区复制）
+  function copyTextViaExec(text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // ---------- UI ----------
+
+  const BTN_POS_KEY = 'fm-copy-btn-pos';
+
+  // 按钮可拖动：按住拖到任意位置，位置自动记住（下次打开还是那里）
+  // 持久化双保险：localStorage + chrome.storage.local（无痕/受限环境下也可靠）
+  function saveBtnPos(left, top) {
+    const data = { left, top };
+    try { localStorage.setItem(BTN_POS_KEY, JSON.stringify(data)); } catch (e) { /* 忽略 */ }
+    try {
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({ [BTN_POS_KEY]: data });
+      }
+    } catch (e) { /* 忽略 */ }
+  }
+
+  function loadBtnPos() {
+    try {
+      const saved = localStorage.getItem(BTN_POS_KEY);
+      if (saved) {
+        const p = JSON.parse(saved);
+        if (typeof p.left === 'number' && typeof p.top === 'number') return p;
+      }
+    } catch (e) { /* 忽略 */ }
+    return null;
+  }
+
+  // 窗口大小变化（如半屏/全屏切换）时，把按钮钳制回视口内，防止记忆位置跑到屏幕外
+  function clampBtnToViewport(btn) {
+    if (!btn || !btn.isConnected) return;
+    const maxLeft = Math.max(0, window.innerWidth - btn.offsetWidth - 8);
+    const maxTop = Math.max(0, window.innerHeight - btn.offsetHeight - 8);
+    let left = parseInt(btn.style.left, 10);
+    let top = parseInt(btn.style.top, 10);
+    if (isNaN(left)) left = maxLeft;
+    if (isNaN(top)) top = maxTop;
+    const clampedLeft = Math.min(Math.max(0, left), maxLeft);
+    const clampedTop = Math.min(Math.max(0, top), maxTop);
+    if (clampedLeft !== left || clampedTop !== top) {
+      btn.style.left = clampedLeft + 'px';
+      btn.style.top = clampedTop + 'px';
+      btn.style.right = 'auto';
+      btn.style.bottom = 'auto';
+      saveBtnPos(clampedLeft, clampedTop);
+    }
+  }
+
+  function makeDraggable(btn) {
+    let dragging = false;
+    let moved = false;
+    let startX = 0, startY = 0, origLeft = 0, origTop = 0;
+
+    const applyPos = (left, top) => {
+      btn.style.left = left + 'px';
+      btn.style.top = top + 'px';
+      btn.style.right = 'auto';
+      btn.style.bottom = 'auto';
+    };
+
+    // 窗口大小变化时钳制按钮在视口内（防止半屏后按钮跑到屏幕外）
+    if (!window.__fmResizeBound) {
+      window.__fmResizeBound = true;
+      let resizeTimer = null;
+      window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          const b = document.getElementById(BTN_ID);
+          if (b) clampBtnToViewport(b);
+        }, 150);
+      });
+    }
+
+    // 恢复上次保存的位置（先 localStorage，再异步补 chrome.storage）
+    const saved = loadBtnPos();
+    if (saved) applyPos(saved.left, saved.top);
+    // 立即钳制一次：如果当前窗口已是半屏，旧位置可能超出视口，拉回可视区
+    requestAnimationFrame(() => clampBtnToViewport(btn));
+    try {
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.get(BTN_POS_KEY, (r) => {
+          if (!r || !r[BTN_POS_KEY]) return;
+          const p = r[BTN_POS_KEY];
+          // 用户在异步回调前已手动拖动过，则不覆盖
+          if (!btn.dataset.userMoved && typeof p.left === 'number' && typeof p.top === 'number') {
+            applyPos(p.left, p.top);
+            requestAnimationFrame(() => clampBtnToViewport(btn));
+          }
+        });
+      }
+    } catch (e) { /* 忽略 */ }
+
+    btn.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('a')) return;
+      dragging = true;
+      moved = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      const rect = btn.getBoundingClientRect();
+      origLeft = rect.left;
+      origTop = rect.top;
+      try { btn.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+      e.preventDefault();
+    });
+
+    btn.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 6) return; // 小于阈值视为点击
+      moved = true;
+      btn.classList.add('fm-copy-dragging');
+      const left = Math.min(Math.max(0, origLeft + dx), window.innerWidth - btn.offsetWidth);
+      const top = Math.min(Math.max(0, origTop + dy), window.innerHeight - btn.offsetHeight);
+      btn.style.left = left + 'px';
+      btn.style.top = top + 'px';
+      btn.style.right = 'auto';
+      btn.style.bottom = 'auto';
+    });
+
+    const stopDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      btn.classList.remove('fm-copy-dragging');
+      try { btn.releasePointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+      if (moved) {
+        e.preventDefault();
+        e.stopPropagation();
+        btn.dataset.dragMoved = '1';
+        btn.dataset.userMoved = '1';
+        saveBtnPos(
+          parseInt(btn.style.left, 10) || 0,
+          parseInt(btn.style.top, 10) || 0
+        );
+      }
+    };
+
+    btn.addEventListener('pointerup', stopDrag);
+    btn.addEventListener('pointercancel', stopDrag);
+  }
+
+  function ensureButton() {
+    let btn = document.getElementById(BTN_ID);
+    if (btn) return btn;
+    btn = document.createElement('button');
+    btn.id = BTN_ID;
+    btn.type = 'button';
+    btn.innerHTML = '<span class="fm-copy-icon">⧉</span><span class="fm-copy-text">复制商品</span><span class="fm-copy-ver">v4.2</span>';
+    document.body.appendChild(btn);
+    btn.addEventListener('click', onCopyClick);
+    makeDraggable(btn);
+    return btn;
+  }
+
+  function showToast(msg, isError) {
+    let toast = document.getElementById(TOAST_ID);
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.id = TOAST_ID;
+      document.body.appendChild(toast);
+    }
+    toast.textContent = msg;
+    toast.className = isError ? 'fm-copy-toast fm-copy-toast--error' : 'fm-copy-toast';
+    toast.classList.add('fm-copy-toast--show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => toast.classList.remove('fm-copy-toast--show'), 3000);
+  }
+
+  async function onCopyClick() {
+    const btn = document.getElementById(BTN_ID);
+    // 刚拖完按钮：不触发复制
+    if (btn.dataset.dragMoved) {
+      delete btn.dataset.dragMoved;
+      return;
+    }
+    const txt = btn.querySelector('.fm-copy-text');
+    const orig = txt.textContent;
+    txt.textContent = '复制中…';
+    btn.disabled = true;
+    showToast('正在复制…');
+    try {
+      const id = getProductId();
+      const titleInfo = await getTitle();
+      const title = titleInfo.title;
+      const imgUrl = getMainImage();
+      const qrLink = getQrLink(id);
+
+      if (!id && !title && !imgUrl) {
+        throw new Error('未识别到商品信息，请确认在FastMoss/郑和数据/Kalodata商品详情页');
+      }
+
+      // 阶段1：立即写入安全文本版（保底，绝对不乱码），避免图片处理期间手势过期后无内容
+      let stage1Ok = false;
+      try {
+        await writeTextOnly({ id, title, qrLink });
+        stage1Ok = true;
+      } catch (e1) { /* 继续尝试完整版 */ }
+
+      // 阶段2：并行获取图片后覆盖为完整表格版（图片+二维码+ID+标题）
+      const [imgDataUrl, qrDataUrl] = await Promise.all([
+        imgUrl ? getMainImageDataUrl() : Promise.resolve(''),
+        qrLink ? makeQrPng(qrLink) : Promise.resolve(''),
+      ]);
+
+      const data = { id, title, imgUrl, qrLink, imgDataUrl, qrDataUrl };
+      // 读取「标题安全模式」开关：默认开启=标题转纯ASCII（绝对不乱码，Não→Nao）；
+      // 用户关闭后标题用数字实体保留完整重音（仅在 WPS 能正确解析实体时显示正常）
+      const safeTitle = await new Promise((resolve) => {
+        try {
+          if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+            chrome.storage.local.get({ fmSafeTitle: true }, (r) => resolve(r.fmSafeTitle !== false));
+            return;
+          }
+        } catch (e) { /* 忽略 */ }
+        resolve(true);
+      });
+
+      const html = buildHtml(data, safeTitle);
+      const fallbackHtml = buildSafeHtml(data); // execCommand 兜底专用（ASCII 标题 + ID零宽）
+      const text = buildPlainText(data);
+
+      await writeClipboard(html, text, fallbackHtml);
+      showToast('✓ 已复制！v4.2 ' + (safeTitle ? '标题安全模式 ' : '') + (titleInfo.fromFastMoss ? '标题来自FastMoss复制按钮，' : '') + '到WPS按Ctrl+V粘贴');
+    } catch (e) {
+      if (stage1Ok) {
+        showToast('已复制ID/标题/链接（图片或二维码获取失败，粘贴的是文本版）', true);
+      } else {
+        showToast('复制失败：' + (e && e.message ? e.message : e), true);
+      }
+    } finally {
+      txt.textContent = orig;
+      btn.disabled = false;
+    }
+  }
+
+  // 页面切换路由时重新挂载（平台都是 SPA）；始终先检查开关状态
+  function init() {
+    const ok =
+      (IS_FASTMOSS && (/\/detail\/\d+/.test(location.pathname) || /\/product\/\d+/.test(location.pathname))) ||
+      (IS_ZHENGHE && /id=\d{10,}/.test(location.search)) ||
+      (IS_KALODATA && /\/product\/detail/.test(location.pathname) && /id=\d{10,}/.test(location.search));
+    if (!ok) {
+      removeButton();
+      return;
+    }
+    isEnabled((enabled) => {
+      if (enabled) ensureButton();
+    });
+  }
+
+  function removeButton() {
+    const old = document.getElementById(BTN_ID);
+    if (old) old.remove();
+    const toast = document.getElementById(TOAST_ID);
+    if (toast) toast.remove();
+  }
+
+  // 读取开关状态（默认开启），决定是否显示按钮
+  const ENABLE_KEY = 'fmCopyEnabled';
+  function isEnabled(cb) {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.get({ [ENABLE_KEY]: true }, (r) => cb(r[ENABLE_KEY] !== false));
+        return;
+      }
+    } catch (e) { /* 忽略 */ }
+    cb(true);
+  }
+
+  // 启动：读开关后挂载；监听开关实时切换
+  isEnabled((enabled) => {
+    if (enabled) init();
+  });
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local' || !changes[ENABLE_KEY]) return;
+        const on = changes[ENABLE_KEY].newValue !== false;
+        if (on) init();
+        else removeButton();
+      });
+    }
+  } catch (e) { /* 忽略 */ }
+
+  let lastUrl = location.href;
+  setInterval(() => {
+    if (location.href !== lastUrl) {
+      lastUrl = location.href;
+      init();
+    }
+  }, 800);
+})();
