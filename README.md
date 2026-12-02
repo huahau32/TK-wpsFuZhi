@@ -23,7 +23,7 @@
 
 ## 安装步骤（Chrome / Edge 浏览器）
 
-1. 下载本仓库 `fastmoss-copy-extension-v4.2.zip`（当前为 v4.2.1），解压到任意文件夹（**记住解压路径**）
+1. 下载本仓库的 [v4.2.1 安装包](fastmoss-copy-extension-v4.2.1.zip)，解压到任意文件夹（**记住解压路径**）
 2. 打开 Chrome（或 Edge）地址栏输入 `chrome://extensions/` 回车
 3. 打开右上角「开发者模式」开关
 4. 点击左上角「加载已解压的扩展程序」，选择刚才解压的文件夹（内含 `manifest.json` 的那个）
@@ -73,5 +73,5 @@ TK-wpsFuZhi/
 ├── popup.html / popup.js  # 插件弹窗（开关控制）
 ├── lib/qrcode.js      # 二维码生成库
 ├── icons/             # 扩展图标
-└── fastmoss-copy-extension-v4.2.zip  # 最新安装包（直接解压加载）
+└── fastmoss-copy-extension-v4.2.1.zip  # 最新安装包（直接解压加载）
 ```
