@@ -23,7 +23,7 @@
 
 ## 安装步骤（Chrome / Edge 浏览器）
 
-1. 下载本仓库 `fastmoss-copy-extension-v4.2.zip`，解压到任意文件夹（**记住解压路径**）
+1. 下载本仓库 `fastmoss-copy-extension-v4.2.zip`（当前为 v4.2.1），解压到任意文件夹（**记住解压路径**）
 2. 打开 Chrome（或 Edge）地址栏输入 `chrome://extensions/` 回车
 3. 打开右上角「开发者模式」开关
 4. 点击左上角「加载已解压的扩展程序」，选择刚才解压的文件夹（内含 `manifest.json` 的那个）
@@ -54,6 +54,7 @@ A：网络原因导致图片下载超时，此时粘贴的是文本版（ID+标�
 
 ## 版本记录
 
+- **v4.2.1** 修复 Kalodata 商品主图误选。找不到主图时，图片列留空并提示。
 - **v4.2** 新增 Kalodata 平台支持
 - **v4.1** 修复半屏/小窗口下按钮跑出屏幕
 - **v4.0** 标题安全模式（默认开启，杜绝乱码）；复制失败时自动降级为带图片的安全版
@@ -72,5 +73,5 @@ TK-wpsFuZhi/
 ├── popup.html / popup.js  # 插件弹窗（开关控制）
 ├── lib/qrcode.js      # 二维码生成库
 ├── icons/             # 扩展图标
-└── fastmoss-copy-extension-v4.2.zip  # 安装包（直接解压加载）
+└── fastmoss-copy-extension-v4.2.zip  # 最新安装包（直接解压加载）
 ```

@@ -1,4 +1,4 @@
-// FastMoss/郑和/Kalodata 商品信息一键复制 - 内容脚本 v4.2
+// FastMoss/郑和/Kalodata 商品信息一键复制 - 内容脚本
 // 在 FastMoss / 郑和数据(tk.zhenghedata.com) / Kalodata(kalodata.com) 商品详情页右下角显示悬浮按钮，
 // 点击后提取【产品ID + 主图 + TikTok二维码 + 产品标题】并写入剪贴板（HTML表格格式），
 // 可直接粘贴到 WPS/Excel 表格。
@@ -23,6 +23,7 @@
 
   const BTN_ID = 'fm-copy-float-btn';
   const TOAST_ID = 'fm-copy-toast';
+  const VERSION = '4.2.1';
 
   // ---------- 提取逻辑 ----------
 
@@ -275,25 +276,30 @@
     return url || '';
   }
 
-  function getMainImage() {
-    // Kalodata：主图是 div 的 background-image（img.kalocdn.com / img.kalowave.cn），取面积最大的那张
-    if (IS_KALODATA) {
-      const els = document.querySelectorAll('.kalo_border.cursor-zoom-in');
-      let best = '';
-      let bestArea = 0;
-      for (const el of els) {
-        const b = getComputedStyle(el).backgroundImage;
-        const m = b && b.match(/url\(["']?(.*?)["']?\)/);
-        if (!m || !m[1]) continue;
-        const r = el.getBoundingClientRect();
-        const area = (r.width || 0) * (r.height || 0);
-        if (area > bestArea) {
-          bestArea = area;
-          best = m[1];
-        }
+  function getKalodataMainImage() {
+    const detail = document.querySelector('.product-detail-base-info');
+    const images = detail
+      ? detail.querySelectorAll('.Component-Image.cursor-zoom-in, .kalo_border.cursor-zoom-in')
+      : document.querySelectorAll('.kalo_border.cursor-zoom-in');
+    let best = '';
+    let bestArea = 0;
+    for (const el of images) {
+      const background = getComputedStyle(el).backgroundImage;
+      const url = background.match(/^url\(["']?(.*?)["']?\)$/)?.[1];
+      if (!url || !/^https:\/\/img\.(kalocdn\.com|kalowave\.cn)\//i.test(url)) continue;
+      const { width, height } = el.getBoundingClientRect();
+      const area = width * height;
+      if (area > bestArea) {
+        bestArea = area;
+        best = url;
       }
-      if (best) return cleanImageUrl(best);
     }
+    return best;
+  }
+
+  function getMainImage() {
+    // Kalodata 的主图是详情区的 CSS 背景图。找不到时留空，避免把站点图标贴进表格。
+    if (IS_KALODATA) return getKalodataMainImage();
     // 郑和数据：主图在 .detail-info-left 的 img（image.zhenghedata.com 允许跨域）
     if (IS_ZHENGHE) {
       const img = document.querySelector('.detail-info-left img.ant-image-img')
@@ -424,8 +430,7 @@
     });
   }
 
-  async function getMainImageDataUrl() {
-    const url = getMainImage();
+  async function getMainImageDataUrl(url) {
     if (!url) return '';
     // 缓存命中：同一商品二次点击直接秒出
     if (imgDataCache.has(url)) return imgDataCache.get(url);
@@ -788,7 +793,7 @@
     btn = document.createElement('button');
     btn.id = BTN_ID;
     btn.type = 'button';
-    btn.innerHTML = '<span class="fm-copy-icon">⧉</span><span class="fm-copy-text">复制商品</span><span class="fm-copy-ver">v4.2</span>';
+    btn.innerHTML = '<span class="fm-copy-icon">⧉</span><span class="fm-copy-text">复制商品</span><span class="fm-copy-ver">v' + VERSION + '</span>';
     document.body.appendChild(btn);
     btn.addEventListener('click', onCopyClick);
     makeDraggable(btn);
@@ -821,6 +826,7 @@
     txt.textContent = '复制中…';
     btn.disabled = true;
     showToast('正在复制…');
+    let stage1Ok = false;
     try {
       const id = getProductId();
       const titleInfo = await getTitle();
@@ -833,7 +839,6 @@
       }
 
       // 阶段1：立即写入安全文本版（保底，绝对不乱码），避免图片处理期间手势过期后无内容
-      let stage1Ok = false;
       try {
         await writeTextOnly({ id, title, qrLink });
         stage1Ok = true;
@@ -841,7 +846,7 @@
 
       // 阶段2：并行获取图片后覆盖为完整表格版（图片+二维码+ID+标题）
       const [imgDataUrl, qrDataUrl] = await Promise.all([
-        imgUrl ? getMainImageDataUrl() : Promise.resolve(''),
+        getMainImageDataUrl(imgUrl),
         qrLink ? makeQrPng(qrLink) : Promise.resolve(''),
       ]);
 
@@ -863,7 +868,11 @@
       const text = buildPlainText(data);
 
       await writeClipboard(html, text, fallbackHtml);
-      showToast('✓ 已复制！v4.2 ' + (safeTitle ? '标题安全模式 ' : '') + (titleInfo.fromFastMoss ? '标题来自FastMoss复制按钮，' : '') + '到WPS按Ctrl+V粘贴');
+      if (IS_KALODATA && !imgDataUrl) {
+        showToast('已复制商品信息，未找到 Kalodata 主图，图片列已留空', true);
+      } else {
+        showToast('✓ 已复制！v' + VERSION + ' ' + (safeTitle ? '标题安全模式 ' : '') + (titleInfo.fromFastMoss ? '标题来自FastMoss复制按钮，' : '') + '到WPS按Ctrl+V粘贴');
+      }
     } catch (e) {
       if (stage1Ok) {
         showToast('已复制ID/标题/链接（图片或二维码获取失败，粘贴的是文本版）', true);
