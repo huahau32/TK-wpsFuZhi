@@ -1,20 +1,33 @@
 // FastMoss 商品信息一键复制 - 后台脚本
 // 负责在扩展权限下下载商品图片并转成 base64，绕过页面跨域限制
+importScripts('license.js');
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message && message.type === 'fetch-image') {
-    fetch(message.url, { credentials: 'omit', cache: 'no-store' })
-      .then((res) => {
-        if (!res.ok) throw new Error('图片下载失败 HTTP ' + res.status);
-        return res.blob();
-      })
-      .then((blob) => blobToDataUrl(blob))
-      .then((dataUrl) => sendResponse({ ok: true, dataUrl }))
-      .catch((err) => sendResponse({ ok: false, error: String(err && err.message || err) }));
-    return true; // 异步响应
+  let response;
+  switch (message?.type) {
+    case 'license:status':
+      response = getLicenseStatus();
+      break;
+    case 'license:activate':
+      if (sender.url !== chrome.runtime.getURL('popup.html')) return false;
+      response = activateLicense(message.card);
+      break;
+    case 'fetch-image':
+      response = fetchImage(message.url);
+      break;
+    default:
+      return false;
   }
-  return false;
+  response.then(sendResponse, (err) => sendResponse({ ok: false, error: String(err.message || err) }));
+  return true;
 });
+
+async function fetchImage(url) {
+  if (!(await getLicenseStatus()).active) throw new Error('请先用卡密激活扩展。');
+  const res = await fetch(url, { credentials: 'omit', cache: 'no-store' });
+  if (!res.ok) throw new Error('图片下载失败 HTTP ' + res.status);
+  return { ok: true, dataUrl: await blobToDataUrl(await res.blob()) };
+}
 
 function blobToDataUrl(blob) {
   return new Promise((resolve, reject) => {

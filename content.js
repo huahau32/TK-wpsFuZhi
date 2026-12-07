@@ -23,7 +23,8 @@
 
   const BTN_ID = 'fm-copy-float-btn';
   const TOAST_ID = 'fm-copy-toast';
-  const VERSION = '4.2.1';
+  const VERSION = '4.3.1';
+  const ENABLE_KEY = 'fmCopyEnabled';
 
   // ---------- 提取逻辑 ----------
 
@@ -816,6 +817,7 @@
 
   async function onCopyClick() {
     const btn = document.getElementById(BTN_ID);
+    if (!btn || btn.disabled) return;
     // 刚拖完按钮：不触发复制
     if (btn.dataset.dragMoved) {
       delete btn.dataset.dragMoved;
@@ -828,6 +830,11 @@
     showToast('正在复制…');
     let stage1Ok = false;
     try {
+      if (!await getActiveLicense()) {
+        removeButton();
+        showToast('请点击浏览器工具栏的扩展图标，检查卡密状态。', true);
+        return;
+      }
       const id = getProductId();
       const titleInfo = await getTitle();
       const title = titleInfo.title;
@@ -885,8 +892,12 @@
     }
   }
 
-  // 页面切换路由时重新挂载（平台都是 SPA）；始终先检查开关状态
-  function init() {
+  // 页面切换路由或授权变化时重新检查按钮状态。
+  let buttonUpdate = 0;
+  let activeUntil = null;
+  async function init() {
+    const update = ++buttonUpdate;
+    const pageUrl = location.href;
     const ok =
       (IS_FASTMOSS && (/\/detail\/\d+/.test(location.pathname) || /\/product\/\d+/.test(location.pathname))) ||
       (IS_ZHENGHE && /id=\d{10,}/.test(location.search)) ||
@@ -895,50 +906,49 @@
       removeButton();
       return;
     }
-    isEnabled((enabled) => {
-      if (enabled) ensureButton();
-    });
+    let license = null;
+    try {
+      const settings = await chrome.storage.local.get({ [ENABLE_KEY]: true });
+      if (settings[ENABLE_KEY] !== false) license = await getActiveLicense();
+    } catch (error) { /* 扩展未就绪时保持锁定 */ }
+    if (update !== buttonUpdate || pageUrl !== location.href) return;
+    if (license) {
+      activeUntil = license.expiresAt;
+      ensureButton();
+    } else {
+      removeButton();
+    }
   }
 
   function removeButton() {
+    activeUntil = null;
     const old = document.getElementById(BTN_ID);
     if (old) old.remove();
     const toast = document.getElementById(TOAST_ID);
     if (toast) toast.remove();
   }
 
-  // 读取开关状态（默认开启），决定是否显示按钮
-  const ENABLE_KEY = 'fmCopyEnabled';
-  function isEnabled(cb) {
+  async function getActiveLicense() {
     try {
-      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-        chrome.storage.local.get({ [ENABLE_KEY]: true }, (r) => cb(r[ENABLE_KEY] !== false));
-        return;
-      }
-    } catch (e) { /* 忽略 */ }
-    cb(true);
+      const status = await chrome.runtime.sendMessage({ type: 'license:status' });
+      return status?.active === true ? status : null;
+    } catch (error) {
+      return null;
+    }
   }
 
-  // 启动：读开关后挂载；监听开关实时切换
-  isEnabled((enabled) => {
-    if (enabled) init();
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && (changes[ENABLE_KEY] || changes.fmLicense || changes.fmInstallCode)) init();
   });
-  try {
-    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
-      chrome.storage.onChanged.addListener((changes, area) => {
-        if (area !== 'local' || !changes[ENABLE_KEY]) return;
-        const on = changes[ENABLE_KEY].newValue !== false;
-        if (on) init();
-        else removeButton();
-      });
-    }
-  } catch (e) { /* 忽略 */ }
+  init();
 
   let lastUrl = location.href;
   setInterval(() => {
     if (location.href !== lastUrl) {
       lastUrl = location.href;
       init();
+    } else if (activeUntil !== null && Date.now() >= activeUntil) {
+      removeButton();
     }
   }, 800);
 })();

@@ -20,6 +20,35 @@
       gap: 8px;
     }
     h1 img { width: 22px; height: 22px; border-radius: 5px; }
+    .activation {
+      margin-bottom: 12px;
+      padding: 12px;
+      border: 1px solid #dbe4f4;
+      border-radius: 12px;
+      background: #fff;
+    }
+    .activation p { margin: 0 0 10px; line-height: 1.5; }
+    .activation #licenseRemaining { margin-bottom: 0; color: #374151; }
+    .activation label { display: block; margin: 10px 0 4px; font-weight: 600; }
+    .activation input {
+      box-sizing: border-box;
+      width: 100%;
+      padding: 7px 8px;
+      border: 1px solid #9ba9c0;
+      border-radius: 6px;
+    }
+    .activation button {
+      margin-top: 7px;
+      padding: 6px 10px;
+      border: 1px solid #9ba9c0;
+      border-radius: 7px;
+      background: #fff;
+      color: #1f2937;
+      cursor: pointer;
+    }
+    .activation button[type="submit"] { background: #254fca; border-color: #254fca; color: #fff; }
+    .activation button:disabled { opacity: .55; cursor: default; }
+    .activation .error { color: #a42424; }
     .switch-row {
       display: flex;
       align-items: center;
@@ -83,6 +112,17 @@
 </head>
 <body>
   <h1><img src="icons/icon48.png" alt="" /> 商品信息一键复制</h1>
+  <section class="activation" aria-label="卡密激活">
+    <p id="activationStatus" role="status">正在检查激活状态…</p>
+    <p id="licenseRemaining" hidden></p>
+    <button type="button" id="changeLicense" hidden>更换卡密</button>
+    <form id="activationForm" hidden>
+      <label for="licenseCard">卡密</label>
+      <input id="licenseCard" placeholder="粘贴 TK2- 开头的卡密" spellcheck="false" autocomplete="off" required />
+      <button type="submit" id="activate">激活扩展</button>
+    </form>
+  </section>
+  <div id="settings" hidden>
   <div class="switch-row">
     <div class="info">
       <div class="title">复制按钮</div>
@@ -115,6 +155,7 @@
     💡 WPS粘贴后如想图片跟随单元格，可选中图片后使用 WPS 的「图片嵌入单元格」功能（表格上方浮动工具条或右键菜单）。
   </div>
   <div class="footer">仅适用于 FastMoss / 郑和数据 / Kalodata 商品详情页</div>
+  </div>
   <script src="popup.js"></script>
 </body>
 </html>
