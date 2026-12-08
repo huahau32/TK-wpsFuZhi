@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FastMoss/郑和/Kalodata商品信息一键复制",
-  "version": "4.3.2",
+  "version": "4.3.3",
   "description": "在FastMoss、郑和数据与Kalodata商品详情页一键复制【产品ID + 主图 + TikTok二维码 + 产品标题】，直接粘贴到WPS/Excel表格",
   "icons": {
     "16": "icons/icon16.png",

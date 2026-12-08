@@ -12,20 +12,21 @@
   const IS_JAHADATA = /(^|\.)jahadata\.com$/.test(location.hostname);
   const IS_ZHENGHE = IS_JAHADATA || /zhenghedata\./.test(location.hostname);
   const IS_KALODATA = /kalodata\./.test(location.hostname);
+  const FASTMOSS_PRODUCT_PATH = /\/(?:detail|product)\/(\d+)(?:\/|$)/;
 
   function isProductDetailPage() {
     const { pathname, search } = location;
     if (IS_JAHADATA) {
       return /\/product\/search\/detail(?:-old)?\/?$/.test(pathname) && /[?&]id=\d{10,}(?:&|$)/.test(search);
     }
-    return (IS_FASTMOSS && (/\/detail\/\d+/.test(pathname) || /\/product\/\d+/.test(pathname))) ||
+    return (IS_FASTMOSS && FASTMOSS_PRODUCT_PATH.test(pathname)) ||
       (IS_ZHENGHE && /id=\d{10,}/.test(search)) ||
       (IS_KALODATA && /\/product\/detail/.test(pathname) && /id=\d{10,}/.test(search));
   }
 
   const BTN_ID = 'fm-copy-float-btn';
   const TOAST_ID = 'fm-copy-toast';
-  const VERSION = '4.3.2';
+  const VERSION = '4.3.3';
   const ENABLE_KEY = 'fmCopyEnabled';
 
   // ---------- 提取逻辑 ----------
@@ -36,7 +37,7 @@
       const m = location.search.match(/[?&]id=(\d+)/);
       if (m) return m[1];
     }
-    const mm = location.pathname.match(/\/detail\/(\d+)/);
+    const mm = location.pathname.match(FASTMOSS_PRODUCT_PATH);
     if (mm) return mm[1];
     const a = document.querySelector('a[href*="tiktok.com/view/product"], a[href*="shop.tiktok.com"]');
     if (a) {
@@ -354,13 +355,20 @@
   }
 
   function getQrLink(id) {
-    const a = document.querySelector('a[href*="tiktok.com/view/product"], a[href*="shop.tiktok.com"]');
-    let link = '';
-    if (a && /product\/\d+/.test(a.href)) link = a.href;
-    else if (id) link = 'https://shop.tiktok.com/view/product/' + id + '?region=BR&locale=en&source=agency';
-    // 清理双斜杠
-    link = link.replace('shop.tiktok.com//', 'shop.tiktok.com/');
-    return link;
+    if (!id) return '';
+    const links = document.querySelectorAll(
+      'a[href^="https://shop.tiktok.com/"], a[href^="https://www.tiktok.com/shop/pdp/"], a[href^="https://shop-uk.tiktokw.eu/pdp/"]',
+    );
+    for (const a of links) {
+      const url = new URL(a.href);
+      const match = url.pathname.match(/^\/+(view\/product|shop\/pdp|pdp)\/(\d+)\/?$/);
+      if (match?.[2] !== id) continue;
+      url.pathname = '/' + match[1] + '/' + id;
+      return url.href;
+    }
+    const hint = (new URLSearchParams(location.search).get('region') || '').toUpperCase();
+    const region = /^[A-Z]{2}$/.test(hint) ? hint : 'BR';
+    return `https://shop.tiktok.com/view/product/${id}?region=${region}&locale=en&source=agency`;
   }
   // ---------- 图片处理 ----------
 
