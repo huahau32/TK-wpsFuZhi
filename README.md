@@ -19,12 +19,12 @@
 | 平台 | 网址 | 详情页地址形态 |
 |---|---|---|
 | FastMoss | fastmoss.com | /detail/商品ID |
-| 郑和数据 | tk.zhenghedata.com | /product/xxx?id=商品ID |
+| 郑和数据 | jahadata.com / tk.zhenghedata.com | /zh/product/search/detail?id=商品ID / 旧版 /product/xxx?id=商品ID |
 | Kalodata | kalodata.com | /product/detail?id=商品ID |
 
 ## 安装步骤（Chrome / Edge 浏览器）
 
-1. 下载本仓库的 [v4.3.1 安装包](fastmoss-copy-extension-v4.3.1.zip)，解压到任意文件夹（**记住解压路径**）
+1. 下载本仓库的 [v4.3.2 安装包](fastmoss-copy-extension-v4.3.2.zip)，解压到任意文件夹（**记住解压路径**）
 2. 打开 Chrome（或 Edge）地址栏输入 `chrome://extensions/` 回车
 3. 打开右上角「开发者模式」开关
 4. 点击左上角「加载已解压的扩展程序」，选择刚才解压的文件夹（内含 `manifest.json` 的那个）
@@ -57,6 +57,7 @@ A：网络原因导致图片下载超时，此时粘贴的是文本版（ID+标�
 
 ## 版本记录
 
+- **v4.3.2** 支持郑和数据新域名 `jahadata.com`，并修复部分网站从列表进入商品详情页后复制按钮未出现的问题。
 - **v4.3.1** 支持直接输入带有效期的卡密，弹窗显示剩余时间，到期自动锁定。
 - **v4.3.0** 增加离线卡密激活。激活后才可复制商品，卡密绑定浏览器安装码。
 - **v4.2.1** 修复 Kalodata 商品主图误选。找不到主图时，图片列留空并提示。
@@ -79,5 +80,5 @@ TK-wpsFuZhi/
 ├── popup.html / popup.js  # 插件弹窗（开关控制）
 ├── lib/qrcode.js      # 二维码生成库
 ├── icons/             # 扩展图标
-└── fastmoss-copy-extension-v4.3.1.zip  # 最新安装包（直接解压加载）
+└── fastmoss-copy-extension-v4.3.2.zip  # 最新安装包（直接解压加载）
 ```

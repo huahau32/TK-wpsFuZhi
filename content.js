@@ -1,5 +1,5 @@
 // FastMoss/郑和/Kalodata 商品信息一键复制 - 内容脚本
-// 在 FastMoss / 郑和数据(tk.zhenghedata.com) / Kalodata(kalodata.com) 商品详情页右下角显示悬浮按钮，
+// 在 FastMoss / 郑和数据 / Kalodata 的商品详情页右下角显示悬浮按钮，
 // 点击后提取【产品ID + 主图 + TikTok二维码 + 产品标题】并写入剪贴板（HTML表格格式），
 // 可直接粘贴到 WPS/Excel 表格。
 // v4.2: 两阶段写入（先安全文本保底、再完整表格覆盖）+ 图片/二维码内存缓存（同商品秒出）+ 即时toast反馈；
@@ -9,21 +9,23 @@
   'use strict';
 
   const IS_FASTMOSS = /fastmoss\./.test(location.hostname);
-  const IS_ZHENGHE = /zhenghedata\./.test(location.hostname);
+  const IS_JAHADATA = /(^|\.)jahadata\.com$/.test(location.hostname);
+  const IS_ZHENGHE = IS_JAHADATA || /zhenghedata\./.test(location.hostname);
   const IS_KALODATA = /kalodata\./.test(location.hostname);
 
-  // 只在商品详情页启用：FastMoss /detail/数字 或 /product/数字；郑和数据 /product/xxx?id=数字；Kalodata /product/detail?id=数字
-  const isDetailPage =
-    (IS_FASTMOSS && (/\/detail\/\d+/.test(location.pathname) || /\/product\/\d+/.test(location.pathname))) ||
-    (IS_ZHENGHE && /id=\d{10,}/.test(location.search)) ||
-    (IS_KALODATA && /\/product\/detail/.test(location.pathname) && /id=\d{10,}/.test(location.search));
-  if (!isDetailPage) {
-    return;
+  function isProductDetailPage() {
+    const { pathname, search } = location;
+    if (IS_JAHADATA) {
+      return /\/product\/search\/detail(?:-old)?\/?$/.test(pathname) && /[?&]id=\d{10,}(?:&|$)/.test(search);
+    }
+    return (IS_FASTMOSS && (/\/detail\/\d+/.test(pathname) || /\/product\/\d+/.test(pathname))) ||
+      (IS_ZHENGHE && /id=\d{10,}/.test(search)) ||
+      (IS_KALODATA && /\/product\/detail/.test(pathname) && /id=\d{10,}/.test(search));
   }
 
   const BTN_ID = 'fm-copy-float-btn';
   const TOAST_ID = 'fm-copy-toast';
-  const VERSION = '4.3.1';
+  const VERSION = '4.3.2';
   const ENABLE_KEY = 'fmCopyEnabled';
 
   // ---------- 提取逻辑 ----------
@@ -301,9 +303,10 @@
   function getMainImage() {
     // Kalodata 的主图是详情区的 CSS 背景图。找不到时留空，避免把站点图标贴进表格。
     if (IS_KALODATA) return getKalodataMainImage();
-    // 郑和数据：主图在 .detail-info-left 的 img（image.zhenghedata.com 允许跨域）
+    // 郑和数据新版图册把当前主图放在 .img-container，缩略图位于其外。
     if (IS_ZHENGHE) {
-      const img = document.querySelector('.detail-info-left img.ant-image-img')
+      const img = document.querySelector('.detail-info-left .img-container img.ant-image-img')
+        || document.querySelector('.detail-info-left img.ant-image-img')
         || document.querySelector('.detail-info-right .image-box img')
         || document.querySelector('.detail-info-left img');
       if (img) {
@@ -898,11 +901,7 @@
   async function init() {
     const update = ++buttonUpdate;
     const pageUrl = location.href;
-    const ok =
-      (IS_FASTMOSS && (/\/detail\/\d+/.test(location.pathname) || /\/product\/\d+/.test(location.pathname))) ||
-      (IS_ZHENGHE && /id=\d{10,}/.test(location.search)) ||
-      (IS_KALODATA && /\/product\/detail/.test(location.pathname) && /id=\d{10,}/.test(location.search));
-    if (!ok) {
+    if (!isProductDetailPage()) {
       removeButton();
       return;
     }
