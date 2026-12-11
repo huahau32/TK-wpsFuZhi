@@ -26,8 +26,9 @@
 
   const BTN_ID = 'fm-copy-float-btn';
   const TOAST_ID = 'fm-copy-toast';
-  const VERSION = '4.3.5';
+  const VERSION = '4.3.6';
   const ENABLE_KEY = 'fmCopyEnabled';
+  const SAFE_KEY = 'fmSafeTitle';
 
   // ---------- 提取逻辑 ----------
 
@@ -449,7 +450,7 @@
   }
 
   function getMainImageDataUrl(url) {
-    if (!url) return Promise.resolve('');
+    if (!url) return '';
     const cached = imgDataCache.get(url);
     if (cached) return cached;
 
@@ -458,7 +459,10 @@
       if (!raw || /^data:image\/jpeg;/i.test(raw)) return raw;
       return await waitForAsset(normalizeImage(raw, 0.95), 750) || raw;
     }).catch(() => '').then((image) => {
-      if (!image && imgDataCache.get(url) === download) imgDataCache.delete(url);
+      if (imgDataCache.get(url) === download) {
+        if (image) imgDataCache.set(url, image);
+        else imgDataCache.delete(url);
+      }
       return image;
     });
     imgDataCache.set(url, download);
@@ -467,55 +471,48 @@
   }
 
   function prefetchMainImage(pageUrl, update, retries = 4) {
-    if (pageUrl !== location.href || update !== buttonUpdate ||
-        (activeUntil !== null && Date.now() >= activeUntil)) return;
+    if (pageUrl !== location.href || update !== buttonUpdate || document.hidden ||
+        !licenseIsActive(licenseStatus)) return;
     const image = getMainImage(false);
     if (image) void getMainImageDataUrl(image);
     else if (retries > 0) setTimeout(() => prefetchMainImage(pageUrl, update, retries - 1), 300);
   }
 
-  // 用内置库生成二维码 PNG（300x300，清晰）；同链接缓存，重复点击秒出
+  // 直接绘制二维码模块，避免等待中间 GIF 解码。四周保留 4 个模块的留白。
   function makeQrPng(text) {
     if (qrCache.has(text)) return qrCache.get(text);
-    const pending = new Promise((resolve) => {
+    try {
+      const qr = qrcode(0, 'M');
+      qr.addData(text, 'Byte');
+      qr.make();
+      const modules = qr.getModuleCount();
+      const margin = 4;
+      const scale = Math.max(1, Math.floor(300 / (modules + 2 * margin)));
+      let data;
       try {
-        const qr = qrcode(0, 'M');
-        qr.addData(text, 'Byte');
-        qr.make();
-        const gifDataUrl = qr.createDataURL(4, 4);
-        const img = new Image();
-        img.onload = () => {
-          try {
-            const size = 300;
-            const canvas = document.createElement('canvas');
-            canvas.width = size;
-            canvas.height = size;
-            const ctx = canvas.getContext('2d');
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, size, size);
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(img, 0, 0, size, size);
-            const out = canvas.toDataURL('image/png');
-            resolve(out);
-          } catch (e) {
-            resolve(gifDataUrl);
+        const size = (modules + 2 * margin) * scale;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, size, size);
+        ctx.fillStyle = '#000000';
+        for (let row = 0; row < modules; row++) {
+          for (let col = 0; col < modules; col++) {
+            if (qr.isDark(row, col)) ctx.fillRect((col + margin) * scale, (row + margin) * scale, scale, scale);
           }
-        };
-        img.onerror = () => {
-          resolve(gifDataUrl);
-        };
-        img.src = gifDataUrl;
-      } catch (e) {
-        resolve('');
+        }
+        data = canvas.toDataURL('image/png');
+      } catch (error) {
+        data = qr.createDataURL(4, 16);
       }
-    });
-    const result = waitForAsset(pending, 800).then((data) => {
-      if (!data && qrCache.get(text) === result) qrCache.delete(text);
+      qrCache.set(text, data);
+      if (qrCache.size > MAX_CACHED_ASSETS) qrCache.delete(qrCache.keys().next().value);
       return data;
-    });
-    qrCache.set(text, result);
-    if (qrCache.size > MAX_CACHED_ASSETS) qrCache.delete(qrCache.keys().next().value);
-    return result;
+    } catch (error) {
+      return '';
+    }
   }
 
   // ---------- 组装 ----------
@@ -857,7 +854,7 @@
   }
 
   function updateButtonLabel(btn, status) {
-    const text = status?.active ? '复制商品' : !status ? '检查激活状态' :
+    const text = licenseIsActive(status) ? '复制商品' : !status ? '检查激活状态' :
       status.expiresAt ? '卡密已到期' : '激活后复制';
     btn.querySelector('.fm-copy-text').textContent = text;
   }
@@ -870,32 +867,38 @@
       delete btn.dataset.dragMoved;
       return;
     }
+    if (!chrome.runtime?.id) {
+      showToast('扩展已重新加载，请刷新商品页后再复制。', true);
+      return;
+    }
     const txt = btn.querySelector('.fm-copy-text');
     btn.disabled = true;
     const pageUrl = location.href;
     let stage1Ok = false;
-    let license;
+    const revision = licenseRevision;
+    const onCurrentPage = () => pageUrl === location.href && document.getElementById(BTN_ID) === btn;
+    const canWrite = () => onCurrentPage() && chrome.runtime?.id && copyEnabled &&
+      revision === licenseRevision && licenseIsActive(licenseStatus);
     try {
-      license = await readLicenseStatus();
-      if (pageUrl !== location.href || document.getElementById(BTN_ID) !== btn) return;
-      if (!license?.active) {
-        const message = !license ? '暂时无法读取卡密状态，请稍后重试或刷新商品页。' :
-          license.expiresAt ? '卡密已到期，请在扩展弹窗输入新卡密。' :
+      if (!licenseStatus) await requestLicenseStatus();
+      if (!onCurrentPage() || revision !== licenseRevision || !copyEnabled) return;
+      if (!licenseIsActive(licenseStatus)) {
+        const message = !licenseStatus ? '暂时无法读取卡密状态，请稍后重试或刷新商品页。' :
+          licenseStatus.expiresAt ? '卡密已到期，请在扩展弹窗输入新卡密。' :
             '请点击浏览器工具栏的扩展图标，输入卡密激活。';
         showToast(message, true);
         return;
       }
       txt.textContent = '复制中…';
       showToast('正在复制…');
-      const safeTitleSetting = readSafeTitle();
       const id = getProductId();
       const imageDeadline = Date.now() + COPY_IMAGE_WAIT_MS;
       const initialImageUrl = getMainImage(false);
-      const initialImage = initialImageUrl && waitForAsset(getMainImageDataUrl(initialImageUrl), COPY_IMAGE_WAIT_MS);
+      const initialImage = getMainImageDataUrl(initialImageUrl);
       const qrLink = getQrLink(id);
-      const qr = qrLink ? makeQrPng(qrLink) : Promise.resolve('');
+      const qrDataUrl = qrLink ? makeQrPng(qrLink) : '';
       const titleInfo = await getTitle();
-      if (pageUrl !== location.href) return;
+      if (!canWrite()) return;
       const title = titleInfo.title;
       const imgUrl = getMainImage();
 
@@ -903,29 +906,30 @@
         throw new Error('未识别到商品信息，请确认在FastMoss/郑和数据/Kalodata商品详情页');
       }
 
-      // 先启动耗时操作，文本保底写入时图片和二维码可同时准备。
-      const assets = Promise.all([
-        (imgUrl === initialImageUrl && initialImage) ||
-          waitForAsset(getMainImageDataUrl(imgUrl), Math.max(0, imageDeadline - Date.now())),
-        qr,
-      ]);
-
-      // 阶段1：立即写入安全文本版（保底，绝对不乱码），避免图片处理期间手势过期后无内容
-      try {
-        await writeTextOnly({ id, title, qrLink });
-        stage1Ok = true;
-      } catch (e1) { /* 继续尝试完整版 */ }
-
-      // 阶段2：并行获取图片后覆盖为完整表格版（图片+二维码+ID+标题）
-      const [imgDataUrl, qrDataUrl] = await assets;
-
+      const image = imgUrl === initialImageUrl ? imgDataCache.get(imgUrl) ?? initialImage : getMainImageDataUrl(imgUrl);
+      const imageReady = typeof image === 'string';
+      let imgDataUrl = image;
+      // 缓存就绪时直接写完整表格。等待主图时先写安全文本保底。
+      if (!imageReady) {
+        const pendingImage = waitForAsset(image, Math.max(0, imageDeadline - Date.now()));
+        try {
+          await writeTextOnly({ id, title, qrLink });
+          stage1Ok = true;
+        } catch (error) { /* 继续尝试完整版 */ }
+        imgDataUrl = await pendingImage;
+      }
+      if (!canWrite()) return;
       const data = { id, title, imgUrl, qrLink, imgDataUrl, qrDataUrl };
-      // 读取「标题安全模式」开关：默认开启=标题转纯ASCII（绝对不乱码，Não→Nao）；
-      // 用户关闭后标题用数字实体保留完整重音（仅在 WPS 能正确解析实体时显示正常）
-      const safeTitle = await safeTitleSetting;
-
-      if (pageUrl !== location.href) return;
-      await writeClipboard(data, safeTitle);
+      const safeTitle = safeTitlesEnabled;
+      try {
+        await writeClipboard(data, safeTitle);
+      } catch (error) {
+        if (imageReady && canWrite()) {
+          await writeTextOnly(data);
+          stage1Ok = true;
+        }
+        throw error;
+      }
       if (imgUrl && !imgDataUrl) {
         showToast('已复制，主图暂未加载，图片列保留主图链接。稍后可重试。', true);
       } else if (IS_KALODATA && !imgDataUrl) {
@@ -940,14 +944,28 @@
         showToast('复制失败：' + (e && e.message ? e.message : e), true);
       }
     } finally {
-      updateButtonLabel(btn, license);
+      updateButtonLabel(btn, licenseStatus);
       btn.disabled = false;
     }
   }
 
   // 页面切换路由或授权变化时重新检查按钮状态。
   let buttonUpdate = 0;
-  let activeUntil = null;
+  let copyEnabled = true;
+  let safeTitlesEnabled = true;
+  let licenseRevision = 0;
+  let licenseStatus = null;
+  let licenseRequest = null;
+
+  function licenseIsActive(status) {
+    return status?.active === true && (status.expiresAt === null || Date.now() < status.expiresAt);
+  }
+
+  function invalidateLicense() {
+    licenseRevision++;
+    licenseStatus = null;
+    licenseRequest = null;
+  }
   async function init() {
     const update = ++buttonUpdate;
     const pageUrl = location.href;
@@ -955,32 +973,31 @@
       removeButton();
       return;
     }
-    let enabled = true;
+    let settings;
     try {
-      const settings = await waitForAsset(chrome.storage.local.get({ [ENABLE_KEY]: true }), 1200);
-      enabled = settings[ENABLE_KEY] !== false;
+      settings = await waitForAsset(chrome.storage.local.get({ [ENABLE_KEY]: true, [SAFE_KEY]: true }), 1200);
     } catch (error) { /* 扩展未就绪时保持锁定 */ }
     if (update !== buttonUpdate || pageUrl !== location.href) return;
-    if (!enabled) {
+    if (settings) {
+      copyEnabled = settings[ENABLE_KEY] !== false;
+      safeTitlesEnabled = settings[SAFE_KEY] !== false;
+    }
+    if (!copyEnabled) {
       removeButton();
       return;
     }
     const btn = ensureButton();
-    const license = await readLicenseStatus();
+    if (!licenseStatus) await requestLicenseStatus();
     if (update !== buttonUpdate || pageUrl !== location.href) return;
-    if (!btn.disabled) updateButtonLabel(btn, license);
-    if (license?.active) {
-      activeUntil = license.expiresAt;
+    if (!btn.disabled) updateButtonLabel(btn, licenseStatus);
+    if (licenseIsActive(licenseStatus) && !document.hidden) {
       prefetchMainImage(pageUrl, update);
       const qrLink = getQrLink(getProductId());
       if (qrLink) void makeQrPng(qrLink);
-    } else {
-      activeUntil = null;
     }
   }
 
   function removeButton() {
-    activeUntil = null;
     const old = document.getElementById(BTN_ID);
     if (old) old.remove();
     const toast = document.getElementById(TOAST_ID);
@@ -990,34 +1007,51 @@
   async function readLicenseStatus() {
     try {
       const status = await waitForAsset(chrome.runtime.sendMessage({ type: 'license:status' }), 1200);
-      return typeof status?.active === 'boolean' ? status : null;
+      return typeof status?.active === 'boolean' ? { active: status.active, expiresAt: status.expiresAt ?? null } : null;
     } catch (error) {
       return null;
     }
   }
 
-  async function readSafeTitle() {
-    try {
-      const settings = await waitForAsset(chrome.storage.local.get({ fmSafeTitle: true }), 300);
-      return settings.fmSafeTitle !== false;
-    } catch (error) {
-      return true;
-    }
+  function requestLicenseStatus() {
+    if (licenseRequest) return licenseRequest;
+    const request = readLicenseStatus().then((status) => {
+      if (licenseRequest !== request) return;
+      licenseRequest = null;
+      licenseStatus = status;
+    });
+    licenseRequest = request;
+    return request;
   }
 
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && (changes[ENABLE_KEY] || changes.fmLicense || changes.fmInstallCode)) init();
+    if (area !== 'local') return;
+    if (changes[SAFE_KEY]) safeTitlesEnabled = changes[SAFE_KEY].newValue !== false;
+    if (changes[ENABLE_KEY]) copyEnabled = changes[ENABLE_KEY].newValue !== false;
+    if (changes.fmLicense || changes.fmInstallCode) invalidateLicense();
+    if (changes[ENABLE_KEY] || changes.fmLicense || changes.fmInstallCode) init();
   });
   init();
 
   let lastUrl = location.href;
-  setInterval(() => {
+  function refreshPageState() {
     if (location.href !== lastUrl) {
       lastUrl = location.href;
       init();
-    } else if (activeUntil !== null && Date.now() >= activeUntil) {
-      activeUntil = null;
-      init();
+    } else if (licenseStatus?.active && !licenseIsActive(licenseStatus)) {
+      licenseStatus = { ...licenseStatus, active: false };
+      const btn = document.getElementById(BTN_ID);
+      if (btn && !btn.disabled) updateButtonLabel(btn, licenseStatus);
     }
-  }, 800);
+  }
+  window.navigation?.addEventListener('currententrychange', refreshPageState);
+  window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return;
+    invalidateLicense();
+    init();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) init();
+  });
+  setInterval(refreshPageState, 800);
 })();
