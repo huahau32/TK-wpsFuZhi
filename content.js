@@ -2,8 +2,6 @@
 // 在 FastMoss / 郑和数据 / Kalodata 的商品详情页右下角显示悬浮按钮，
 // 点击后提取【产品ID + 主图 + TikTok二维码 + 产品标题】并写入剪贴板（HTML表格格式），
 // 可直接粘贴到 WPS/Excel 表格。
-// v4.2: 两阶段写入（先安全文本保底、再完整表格覆盖）+ 图片/二维码内存缓存（同商品秒出）+ 即时toast反馈；
-//       备用路径不再复制HTML(避免CF_TEXT按GBK解码导致ô→么、ê→锚乱码)。
 
 (function () {
   'use strict';
@@ -26,7 +24,7 @@
 
   const BTN_ID = 'fm-copy-float-btn';
   const TOAST_ID = 'fm-copy-toast';
-  const VERSION = '4.3.6';
+  const VERSION = '4.3.7';
   const ENABLE_KEY = 'fmCopyEnabled';
   const SAFE_KEY = 'fmSafeTitle';
 
@@ -389,7 +387,8 @@
   // 图片/二维码内存缓存：同一商品重复点击秒出，不用重新下载图片
   const imgDataCache = new Map();
   const qrCache = new Map();
-  const COPY_IMAGE_WAIT_MS = 1000;
+  const COPY_IMAGE_WAIT_MS = 750;
+  const KALODATA_BACKGROUND_START_MS = 250;
   const PAGE_IMAGE_WAIT_MS = 1500;
   const BACKGROUND_IMAGE_WAIT_MS = 3500;
   const MAX_CACHED_ASSETS = 12;
@@ -400,26 +399,30 @@
     return Promise.race([operation, deadline]).finally(() => clearTimeout(timer));
   }
 
-  // 优先页面直连下载（FastMoss/郑和数据图片允许跨域），失败再走扩展后台
+  // 页面请求较慢时，Kalodata 提前让后台尝试同一张主图，并使用先成功的结果。
   async function getImageDataUrl(url) {
-    try {
-      const request = fetch(url, {
-        credentials: 'omit', cache: 'force-cache', signal: AbortSignal.timeout(PAGE_IMAGE_WAIT_MS),
-      }).then(async (res) => {
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const blob = await res.blob();
-        if (!blob.type.startsWith('image/')) throw new Error('非图片响应');
-        return new Promise((resolve, reject) => {
-          const fr = new FileReader();
-          fr.onload = () => resolve(fr.result);
-          fr.onerror = () => reject(new Error('图片读取失败'));
-          fr.readAsDataURL(blob);
-        });
-      });
-      const data = await waitForAsset(request, PAGE_IMAGE_WAIT_MS);
-      if (data) return data;
-    } catch (e) { /* 页面请求失败时尝试扩展后台 */ }
-    return waitForAsset(fetchImageAsDataUrl(url), BACKGROUND_IMAGE_WAIT_MS);
+    const page = waitForAsset(getPageImageDataUrl(url), PAGE_IMAGE_WAIT_MS).catch(() => '');
+    const direct = IS_KALODATA ? await waitForAsset(page, KALODATA_BACKGROUND_START_MS) : await page;
+    if (direct) return direct;
+    const background = waitForAsset(fetchImageAsDataUrl(url), BACKGROUND_IMAGE_WAIT_MS).catch(() => '');
+    if (!IS_KALODATA) return background;
+    const first = await Promise.race([page, background]);
+    return first || await page || await background;
+  }
+
+  async function getPageImageDataUrl(url) {
+    const response = await fetch(url, {
+      credentials: 'omit', cache: 'force-cache', signal: AbortSignal.timeout(PAGE_IMAGE_WAIT_MS),
+    });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const blob = await response.blob();
+    if (!blob.type.startsWith('image/')) throw new Error('非图片响应');
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('图片读取失败'));
+      reader.readAsDataURL(blob);
+    });
   }
 
   // 保持原图尺寸、高画质输出（仅做格式统一为 JPEG，不缩小尺寸）
@@ -605,7 +608,7 @@
       .replace(/[^\x00-\x7F\u4e00-\u9fa5\u3000-\u303f\uff00-\uffef\u2014\u2018\u2019\u201c\u201d\u2026]/g, '');
   }
 
-  async function writeClipboard(data, safeTitle) {
+  async function writeClipboard(data, safeTitle, canWrite) {
     // 方案1（优先）：async ClipboardItem。
     // 注意：ClipboardItem 的 type 必须是标准 MIME 且不能带 charset 参数，
     // 否则构造抛错会回退到 execCommand（该路径会丢失 mso-number-format 导致 ID 变科学计数法）。
@@ -624,7 +627,7 @@
     } catch (e) {
       // 方案2（兜底）：execCommand 复制「安全版 HTML」——图片/二维码(base64 ASCII)+ID零宽+纯ASCII标题。
       // 该路径会还原实体并可能按 GBK 写 CF_TEXT，所以必须用安全字符，绝不产生乱码。
-      if (copyViaExecCommand(buildSafeHtml(data))) return;
+      if (canWrite() && copyViaExecCommand(buildSafeHtml(data))) return;
       throw new Error('剪贴板写入失败');
     }
   }
@@ -651,7 +654,7 @@
     }
   }
 
-  // 阶段1：点击后立即把「安全文本版」写入剪贴板（保底）。
+  // 表格写入失败时，保留 ID、安全化标题和 TikTok 链接。
   // 文本版只含：零宽空格+ID、安全化标题（拉丁重音转ASCII、中文保留）、TikTok链接。
   // 无论 async 还是 execCommand、无论 WPS/记事本按什么编码读，都不会乱码。
   async function writeTextOnly(data) {
@@ -873,8 +876,9 @@
     }
     const txt = btn.querySelector('.fm-copy-text');
     btn.disabled = true;
+    btn.title = '';
+    const startedAt = performance.now();
     const pageUrl = location.href;
-    let stage1Ok = false;
     const revision = licenseRevision;
     const onCurrentPage = () => pageUrl === location.href && document.getElementById(BTN_ID) === btn;
     const canWrite = () => onCurrentPage() && chrome.runtime?.id && copyEnabled &&
@@ -889,7 +893,7 @@
         showToast(message, true);
         return;
       }
-      txt.textContent = '复制中…';
+      txt.textContent = '读取商品…';
       showToast('正在复制…');
       const id = getProductId();
       const imageDeadline = Date.now() + COPY_IMAGE_WAIT_MS;
@@ -907,28 +911,29 @@
       }
 
       const image = imgUrl === initialImageUrl ? imgDataCache.get(imgUrl) ?? initialImage : getMainImageDataUrl(imgUrl);
-      const imageReady = typeof image === 'string';
+      const imageStartedAt = performance.now();
       let imgDataUrl = image;
-      // 缓存就绪时直接写完整表格。等待主图时先写安全文本保底。
-      if (!imageReady) {
-        const pendingImage = waitForAsset(image, Math.max(0, imageDeadline - Date.now()));
-        try {
-          await writeTextOnly({ id, title, qrLink });
-          stage1Ok = true;
-        } catch (error) { /* 继续尝试完整版 */ }
-        imgDataUrl = await pendingImage;
+      if (typeof image !== 'string') {
+        txt.textContent = '准备主图…';
+        imgDataUrl = await waitForAsset(image, Math.max(0, imageDeadline - Date.now()));
       }
       if (!canWrite()) return;
       const data = { id, title, imgUrl, qrLink, imgDataUrl, qrDataUrl };
       const safeTitle = safeTitlesEnabled;
+      const writeStartedAt = performance.now();
+      txt.textContent = '写入剪贴板…';
       try {
-        await writeClipboard(data, safeTitle);
+        await writeClipboard(data, safeTitle, canWrite);
       } catch (error) {
-        if (imageReady && canWrite()) {
-          await writeTextOnly(data);
-          stage1Ok = true;
+        if (!canWrite()) return;
+        await writeTextOnly(data);
+        showToast('表格写入失败，已复制商品 ID、标题和链接。', true);
+        return;
+      } finally {
+        const finishedAt = performance.now();
+        if (finishedAt - startedAt >= 1000) {
+          btn.title = `本次约 ${Math.round(finishedAt - startedAt)} 毫秒，读取商品 ${Math.round(imageStartedAt - startedAt)} 毫秒，等待主图 ${Math.round(writeStartedAt - imageStartedAt)} 毫秒，写入剪贴板 ${Math.round(finishedAt - writeStartedAt)} 毫秒`;
         }
-        throw error;
       }
       if (imgUrl && !imgDataUrl) {
         showToast('已复制，主图暂未加载，图片列保留主图链接。稍后可重试。', true);
@@ -938,11 +943,7 @@
         showToast('✓ 已复制！v' + VERSION + ' ' + (safeTitle ? '标题安全模式 ' : '') + (titleInfo.fromFastMoss ? '标题来自FastMoss复制按钮，' : '') + '到WPS按Ctrl+V粘贴');
       }
     } catch (e) {
-      if (stage1Ok) {
-        showToast('已复制ID/标题/链接（图片或二维码获取失败，粘贴的是文本版）', true);
-      } else {
-        showToast('复制失败：' + (e && e.message ? e.message : e), true);
-      }
+      showToast('复制失败：' + (e && e.message ? e.message : e), true);
     } finally {
       updateButtonLabel(btn, licenseStatus);
       btn.disabled = false;
