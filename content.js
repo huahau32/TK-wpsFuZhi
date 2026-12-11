@@ -26,7 +26,7 @@
 
   const BTN_ID = 'fm-copy-float-btn';
   const TOAST_ID = 'fm-copy-toast';
-  const VERSION = '4.3.3';
+  const VERSION = '4.3.4';
   const ENABLE_KEY = 'fmCopyEnabled';
 
   // ---------- 提取逻辑 ----------
@@ -392,27 +392,37 @@
   // 图片/二维码内存缓存：同一商品重复点击秒出，不用重新下载图片
   const imgDataCache = new Map();
   const qrCache = new Map();
+  const COPY_IMAGE_WAIT_MS = 2200;
+  const PAGE_IMAGE_WAIT_MS = 1500;
+  const BACKGROUND_IMAGE_WAIT_MS = 3500;
+  const MAX_CACHED_IMAGES = 12;
+
+  function waitForAsset(operation, timeout) {
+    let timer;
+    const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve(''), timeout); });
+    return Promise.race([operation, deadline]).finally(() => clearTimeout(timer));
+  }
 
   // 优先页面直连下载（FastMoss/郑和数据图片允许跨域），失败再走扩展后台
   async function getImageDataUrl(url) {
     try {
-      const res = await fetch(url, { credentials: 'omit', cache: 'force-cache' });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const blob = await res.blob();
-      if (!blob.type.startsWith('image/')) throw new Error('非图片响应');
-      return await new Promise((resolve, reject) => {
-        const fr = new FileReader();
-        fr.onload = () => resolve(fr.result);
-        fr.onerror = () => reject(new Error('图片读取失败'));
-        fr.readAsDataURL(blob);
+      const request = fetch(url, {
+        credentials: 'omit', cache: 'force-cache', signal: AbortSignal.timeout(PAGE_IMAGE_WAIT_MS),
+      }).then(async (res) => {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const blob = await res.blob();
+        if (!blob.type.startsWith('image/')) throw new Error('非图片响应');
+        return new Promise((resolve, reject) => {
+          const fr = new FileReader();
+          fr.onload = () => resolve(fr.result);
+          fr.onerror = () => reject(new Error('图片读取失败'));
+          fr.readAsDataURL(blob);
+        });
       });
-    } catch (e) {
-      try {
-        return await fetchImageAsDataUrl(url);
-      } catch (e2) {
-        throw new Error('图片下载失败：' + (e2 && e2.message ? e2.message : e2));
-      }
-    }
+      const data = await waitForAsset(request, PAGE_IMAGE_WAIT_MS);
+      if (data) return data;
+    } catch (e) { /* 页面请求失败时尝试扩展后台 */ }
+    return waitForAsset(fetchImageAsDataUrl(url), BACKGROUND_IMAGE_WAIT_MS);
   }
 
   // 保持原图尺寸、高画质输出（仅做格式统一为 JPEG，不缩小尺寸）
@@ -426,12 +436,12 @@
           resolve(dataUrl);
           return;
         }
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
         try {
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
           resolve(canvas.toDataURL('image/jpeg', quality || 0.95));
         } catch (e) {
           resolve(dataUrl); // 画布被污染时退回原图
@@ -442,19 +452,29 @@
     });
   }
 
-  async function getMainImageDataUrl(url) {
-    if (!url) return '';
-    // 缓存命中：同一商品二次点击直接秒出
-    if (imgDataCache.has(url)) return imgDataCache.get(url);
-    try {
-      const raw = await getImageDataUrl(url);
-      const result = await normalizeImage(raw, 0.95);
-      imgDataCache.set(url, result);
-      return result;
-    } catch (e) {
-      console.warn('[FM-Copy] 主图下载失败，使用原链接：', e);
-      return url; // 兜底：直接用原 URL，WPS 联网时可显示
-    }
+  function getMainImageDataUrl(url) {
+    if (!url) return Promise.resolve('');
+    const cached = imgDataCache.get(url);
+    if (cached) return cached;
+
+    // 预加载和点击共用正在下载的图片。失败不缓存，稍后再点可重试。
+    const download = getImageDataUrl(url).then(async (raw) => {
+      if (!raw || /^data:image\/jpeg;/i.test(raw)) return raw;
+      return await waitForAsset(normalizeImage(raw, 0.95), 750) || raw;
+    }).catch(() => '').then((image) => {
+      if (!image && imgDataCache.get(url) === download) imgDataCache.delete(url);
+      return image;
+    });
+    imgDataCache.set(url, download);
+    if (imgDataCache.size > MAX_CACHED_IMAGES) imgDataCache.delete(imgDataCache.keys().next().value);
+    return download;
+  }
+
+  function prefetchKalodataImage(pageUrl, retries = 4) {
+    if (pageUrl !== location.href || !document.getElementById(BTN_ID)) return;
+    const image = getKalodataMainImage();
+    if (image) void getMainImageDataUrl(image);
+    else if (retries > 0) setTimeout(() => prefetchKalodataImage(pageUrl, retries - 1), 300);
   }
 
   // 用内置库生成二维码 PNG（300x300，清晰）；同链接缓存，重复点击秒出
@@ -509,6 +529,14 @@
       .replace(/[^\x00-\x7F]/g, (c) => '&#' + c.charCodeAt(0) + ';');
   }
 
+  function buildMainImageCell(data) {
+    if (data.imgDataUrl) {
+      return '<img src="' + esc(data.imgDataUrl) + '" width="120" height="120" style="object-fit:contain;" />';
+    }
+    if (/^https?:\/\//i.test(data.imgUrl)) return '<a href="' + esc(data.imgUrl) + '">主图链接</a>';
+    return '';
+  }
+
   // 只输出一行数据（ID、图片、二维码、标题 4 个单元格），不含表头
   // 不指定字体，让 WPS/Excel 使用默认字体，避免字体显示差异
   // 用完整 HTML 文档 + <meta charset="utf-8"> 声明编码
@@ -521,7 +549,7 @@
       '<tr>' +
       '<td style="mso-number-format:\'\\@\';padding:4px;border:1px solid #cccccc;text-align:center;white-space:nowrap;">' + esc(data.id) + '</td>' +
       '<td style="padding:4px;border:1px solid #cccccc;text-align:center;">' +
-      (data.imgDataUrl ? '<img src="' + data.imgDataUrl + '" width="120" height="120" style="object-fit:contain;" />' : '') +
+      buildMainImageCell(data) +
       '</td>' +
       '<td style="padding:4px;border:1px solid #cccccc;text-align:center;">' +
       (data.qrDataUrl ? '<img src="' + data.qrDataUrl + '" width="100" height="100" />' : '') +
@@ -544,7 +572,7 @@
       '<tr>' +
       '<td style="mso-number-format:\'\\@\';padding:4px;border:1px solid #cccccc;text-align:center;white-space:nowrap;">' + esc('\u200B' + data.id) + '</td>' +
       '<td style="padding:4px;border:1px solid #cccccc;text-align:center;">' +
-      (data.imgDataUrl ? '<img src="' + data.imgDataUrl + '" width="120" height="120" style="object-fit:contain;" />' : '') +
+      buildMainImageCell(data) +
       '</td>' +
       '<td style="padding:4px;border:1px solid #cccccc;text-align:center;">' +
       (data.qrDataUrl ? '<img src="' + data.qrDataUrl + '" width="100" height="100" />' : '') +
@@ -839,6 +867,7 @@
     txt.textContent = '复制中…';
     btn.disabled = true;
     showToast('正在复制…');
+    const pageUrl = location.href;
     let stage1Ok = false;
     try {
       if (!await getActiveLicense()) {
@@ -846,8 +875,11 @@
         showToast('请点击浏览器工具栏的扩展图标，检查卡密状态。', true);
         return;
       }
+      if (pageUrl !== location.href) return;
       const id = getProductId();
+      if (IS_KALODATA) void getMainImageDataUrl(getKalodataMainImage());
       const titleInfo = await getTitle();
+      if (pageUrl !== location.href) return;
       const title = titleInfo.title;
       const imgUrl = getMainImage();
       const qrLink = getQrLink(id);
@@ -856,6 +888,12 @@
         throw new Error('未识别到商品信息，请确认在FastMoss/郑和数据/Kalodata商品详情页');
       }
 
+      // 先启动耗时操作，文本保底写入时图片和二维码可同时准备。
+      const assets = Promise.all([
+        waitForAsset(getMainImageDataUrl(imgUrl), COPY_IMAGE_WAIT_MS),
+        qrLink ? waitForAsset(makeQrPng(qrLink), 800) : Promise.resolve(''),
+      ]);
+
       // 阶段1：立即写入安全文本版（保底，绝对不乱码），避免图片处理期间手势过期后无内容
       try {
         await writeTextOnly({ id, title, qrLink });
@@ -863,10 +901,7 @@
       } catch (e1) { /* 继续尝试完整版 */ }
 
       // 阶段2：并行获取图片后覆盖为完整表格版（图片+二维码+ID+标题）
-      const [imgDataUrl, qrDataUrl] = await Promise.all([
-        getMainImageDataUrl(imgUrl),
-        qrLink ? makeQrPng(qrLink) : Promise.resolve(''),
-      ]);
+      const [imgDataUrl, qrDataUrl] = await assets;
 
       const data = { id, title, imgUrl, qrLink, imgDataUrl, qrDataUrl };
       // 读取「标题安全模式」开关：默认开启=标题转纯ASCII（绝对不乱码，Não→Nao）；
@@ -885,8 +920,11 @@
       const fallbackHtml = buildSafeHtml(data); // execCommand 兜底专用（ASCII 标题 + ID零宽）
       const text = buildPlainText(data);
 
+      if (pageUrl !== location.href) return;
       await writeClipboard(html, text, fallbackHtml);
-      if (IS_KALODATA && !imgDataUrl) {
+      if (imgUrl && !imgDataUrl) {
+        showToast('已复制，主图暂未加载，图片列保留主图链接。稍后可重试。', true);
+      } else if (IS_KALODATA && !imgDataUrl) {
         showToast('已复制商品信息，未找到 Kalodata 主图，图片列已留空', true);
       } else {
         showToast('✓ 已复制！v' + VERSION + ' ' + (safeTitle ? '标题安全模式 ' : '') + (titleInfo.fromFastMoss ? '标题来自FastMoss复制按钮，' : '') + '到WPS按Ctrl+V粘贴');
@@ -922,6 +960,7 @@
     if (license) {
       activeUntil = license.expiresAt;
       ensureButton();
+      if (IS_KALODATA) prefetchKalodataImage(pageUrl);
     } else {
       removeButton();
     }

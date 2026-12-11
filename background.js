@@ -24,7 +24,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 async function fetchImage(url) {
   if (!(await getLicenseStatus()).active) throw new Error('请先用卡密激活扩展。');
-  const res = await fetch(url, { credentials: 'omit', cache: 'no-store' });
+  const res = await fetch(url, { credentials: 'omit', cache: 'force-cache', signal: AbortSignal.timeout(3200) });
   if (!res.ok) throw new Error('图片下载失败 HTTP ' + res.status);
   return { ok: true, dataUrl: await blobToDataUrl(await res.blob()) };
 }
