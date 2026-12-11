@@ -26,7 +26,7 @@
 
   const BTN_ID = 'fm-copy-float-btn';
   const TOAST_ID = 'fm-copy-toast';
-  const VERSION = '4.3.4';
+  const VERSION = '4.3.5';
   const ENABLE_KEY = 'fmCopyEnabled';
 
   // ---------- 提取逻辑 ----------
@@ -167,9 +167,9 @@
     'h1',
   ];
 
-  // 等待页面标题元素渲染完成（FastMoss 是 SPA，标题可能延迟加载，最多等 1.5 秒）
+  // SPA 刚切页时给标题短暂的渲染时间。
   async function waitForTitleEl() {
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 5; i++) {
       const found = TITLE_SELECTORS.some((s) => document.querySelector(s));
       if (found) return;
       await new Promise((r) => setTimeout(r, 100));
@@ -184,7 +184,7 @@
   async function getTitle() {
     // 郑和数据：标题在 .title-box（所见即所得，含中文/葡语/越南语按页面语言显示）
     if (IS_ZHENGHE) {
-      for (let i = 0; i < 15; i++) {
+      for (let i = 0; i < 5; i++) {
         const el = document.querySelector('.detail-info-right .title-box') || document.querySelector('.title-box');
         if (el) {
           const t = (el.textContent || '').trim();
@@ -200,10 +200,11 @@
     // Kalodata：主标题在详情页信息区的加粗大字号 div（所见即所得）
     if (IS_KALODATA) {
       const sels = [
+        '.product-detail-base-info [class~="text-ellipsis1"][class~="font-bold"]',
         'div.max-w-full.text-\\[24px\\].leading-\\[32px\\].text-base-default.text-ellipsis1.font-bold',
         'div.whitespace-nowrap.text-ellipsis.line-clamp-1',
       ];
-      for (let i = 0; i < 15; i++) {
+      for (let i = 0; i < 5; i++) {
         for (const s of sels) {
           const el = document.querySelector(s);
           if (el) {
@@ -246,12 +247,6 @@
     const dt = cleanTitleSuffix(document.title);
     if (dt) candidates.push({ t: dt, weight: 3 });
 
-    // 3) FastMoss 复制按钮复制的内容（权重最低，仅当页面标题容器缺失时才兜底）
-    let fastMossText = '';
-    try {
-      fastMossText = extractTitleFromCopyText(await captureFastMossCopyText());
-    } catch (e) { /* 忽略 */ }
-
     // 去重（同一标题被 h1/span/div 重复收集时，保留权重最优的版本）+ 过滤无效项
     const seenMap = new Map();
     for (const c of candidates) {
@@ -263,10 +258,10 @@
     const unique = [...seenMap.values()];
 
     if (!unique.length) {
-      // 页面无任何标题容器：用 FastMoss 复制按钮内容兜底
-      if (fastMossText && fastMossText.length >= 5) {
-        return { title: fastMossText, fromFastMoss: true };
-      }
+      try {
+        const fastMossText = extractTitleFromCopyText(await captureFastMossCopyText());
+        if (fastMossText.length >= 5) return { title: fastMossText, fromFastMoss: true };
+      } catch (e) { /* 忽略 */ }
       return { title: '', fromFastMoss: false };
     }
 
@@ -301,7 +296,7 @@
     return best;
   }
 
-  function getMainImage() {
+  function getMainImage(allowFallback = true) {
     // Kalodata 的主图是详情区的 CSS 背景图。找不到时留空，避免把站点图标贴进表格。
     if (IS_KALODATA) return getKalodataMainImage();
     // 郑和数据新版图册把当前主图放在 .img-container，缩略图位于其外。
@@ -327,6 +322,7 @@
       const src = best.currentSrc || best.src || '';
       return cleanImageUrl(src) || src;
     }
+    if (!allowFallback) return '';
     // 兜底：页面中最大的非图标图片
     const all = [...document.querySelectorAll('img')].filter((i) => {
       const s = i.src || '';
@@ -392,10 +388,10 @@
   // 图片/二维码内存缓存：同一商品重复点击秒出，不用重新下载图片
   const imgDataCache = new Map();
   const qrCache = new Map();
-  const COPY_IMAGE_WAIT_MS = 2200;
+  const COPY_IMAGE_WAIT_MS = 1000;
   const PAGE_IMAGE_WAIT_MS = 1500;
   const BACKGROUND_IMAGE_WAIT_MS = 3500;
-  const MAX_CACHED_IMAGES = 12;
+  const MAX_CACHED_ASSETS = 12;
 
   function waitForAsset(operation, timeout) {
     let timer;
@@ -466,21 +462,22 @@
       return image;
     });
     imgDataCache.set(url, download);
-    if (imgDataCache.size > MAX_CACHED_IMAGES) imgDataCache.delete(imgDataCache.keys().next().value);
+    if (imgDataCache.size > MAX_CACHED_ASSETS) imgDataCache.delete(imgDataCache.keys().next().value);
     return download;
   }
 
-  function prefetchKalodataImage(pageUrl, retries = 4) {
-    if (pageUrl !== location.href || !document.getElementById(BTN_ID)) return;
-    const image = getKalodataMainImage();
+  function prefetchMainImage(pageUrl, update, retries = 4) {
+    if (pageUrl !== location.href || update !== buttonUpdate ||
+        (activeUntil !== null && Date.now() >= activeUntil)) return;
+    const image = getMainImage(false);
     if (image) void getMainImageDataUrl(image);
-    else if (retries > 0) setTimeout(() => prefetchKalodataImage(pageUrl, retries - 1), 300);
+    else if (retries > 0) setTimeout(() => prefetchMainImage(pageUrl, update, retries - 1), 300);
   }
 
   // 用内置库生成二维码 PNG（300x300，清晰）；同链接缓存，重复点击秒出
   function makeQrPng(text) {
-    if (qrCache.has(text)) return Promise.resolve(qrCache.get(text));
-    return new Promise((resolve) => {
+    if (qrCache.has(text)) return qrCache.get(text);
+    const pending = new Promise((resolve) => {
       try {
         const qr = qrcode(0, 'M');
         qr.addData(text, 'Byte');
@@ -499,14 +496,12 @@
             ctx.imageSmoothingEnabled = false;
             ctx.drawImage(img, 0, 0, size, size);
             const out = canvas.toDataURL('image/png');
-            qrCache.set(text, out);
             resolve(out);
           } catch (e) {
             resolve(gifDataUrl);
           }
         };
         img.onerror = () => {
-          qrCache.set(text, gifDataUrl);
           resolve(gifDataUrl);
         };
         img.src = gifDataUrl;
@@ -514,6 +509,13 @@
         resolve('');
       }
     });
+    const result = waitForAsset(pending, 800).then((data) => {
+      if (!data && qrCache.get(text) === result) qrCache.delete(text);
+      return data;
+    });
+    qrCache.set(text, result);
+    if (qrCache.size > MAX_CACHED_ASSETS) qrCache.delete(qrCache.keys().next().value);
+    return result;
   }
 
   // ---------- 组装 ----------
@@ -606,7 +608,7 @@
       .replace(/[^\x00-\x7F\u4e00-\u9fa5\u3000-\u303f\uff00-\uffef\u2014\u2018\u2019\u201c\u201d\u2026]/g, '');
   }
 
-  async function writeClipboard(html, text, fallbackHtml) {
+  async function writeClipboard(data, safeTitle) {
     // 方案1（优先）：async ClipboardItem。
     // 注意：ClipboardItem 的 type 必须是标准 MIME 且不能带 charset 参数，
     // 否则构造抛错会回退到 execCommand（该路径会丢失 mso-number-format 导致 ID 变科学计数法）。
@@ -615,8 +617,8 @@
     try {
       if (navigator.clipboard && window.ClipboardItem) {
         const item = new ClipboardItem({
-          'text/html': new Blob([html], { type: 'text/html' }),
-          'text/plain': new Blob([plainSafe(text)], { type: 'text/plain' }),
+          'text/html': new Blob([buildHtml(data, safeTitle)], { type: 'text/html' }),
+          'text/plain': new Blob([plainSafe(buildPlainText(data))], { type: 'text/plain' }),
         });
         await navigator.clipboard.write([item]);
         return;
@@ -625,7 +627,7 @@
     } catch (e) {
       // 方案2（兜底）：execCommand 复制「安全版 HTML」——图片/二维码(base64 ASCII)+ID零宽+纯ASCII标题。
       // 该路径会还原实体并可能按 GBK 写 CF_TEXT，所以必须用安全字符，绝不产生乱码。
-      if (fallbackHtml && copyViaExecCommand(fallbackHtml)) return;
+      if (copyViaExecCommand(buildSafeHtml(data))) return;
       throw new Error('剪贴板写入失败');
     }
   }
@@ -833,7 +835,7 @@
     btn = document.createElement('button');
     btn.id = BTN_ID;
     btn.type = 'button';
-    btn.innerHTML = '<span class="fm-copy-icon">⧉</span><span class="fm-copy-text">复制商品</span><span class="fm-copy-ver">v' + VERSION + '</span>';
+    btn.innerHTML = '<span class="fm-copy-icon">⧉</span><span class="fm-copy-text">检查激活状态</span><span class="fm-copy-ver">v' + VERSION + '</span>';
     document.body.appendChild(btn);
     btn.addEventListener('click', onCopyClick);
     makeDraggable(btn);
@@ -854,6 +856,12 @@
     toast._t = setTimeout(() => toast.classList.remove('fm-copy-toast--show'), 3000);
   }
 
+  function updateButtonLabel(btn, status) {
+    const text = status?.active ? '复制商品' : !status ? '检查激活状态' :
+      status.expiresAt ? '卡密已到期' : '激活后复制';
+    btn.querySelector('.fm-copy-text').textContent = text;
+  }
+
   async function onCopyClick() {
     const btn = document.getElementById(BTN_ID);
     if (!btn || btn.disabled) return;
@@ -863,26 +871,33 @@
       return;
     }
     const txt = btn.querySelector('.fm-copy-text');
-    const orig = txt.textContent;
-    txt.textContent = '复制中…';
     btn.disabled = true;
-    showToast('正在复制…');
     const pageUrl = location.href;
     let stage1Ok = false;
+    let license;
     try {
-      if (!await getActiveLicense()) {
-        removeButton();
-        showToast('请点击浏览器工具栏的扩展图标，检查卡密状态。', true);
+      license = await readLicenseStatus();
+      if (pageUrl !== location.href || document.getElementById(BTN_ID) !== btn) return;
+      if (!license?.active) {
+        const message = !license ? '暂时无法读取卡密状态，请稍后重试或刷新商品页。' :
+          license.expiresAt ? '卡密已到期，请在扩展弹窗输入新卡密。' :
+            '请点击浏览器工具栏的扩展图标，输入卡密激活。';
+        showToast(message, true);
         return;
       }
-      if (pageUrl !== location.href) return;
+      txt.textContent = '复制中…';
+      showToast('正在复制…');
+      const safeTitleSetting = readSafeTitle();
       const id = getProductId();
-      if (IS_KALODATA) void getMainImageDataUrl(getKalodataMainImage());
+      const imageDeadline = Date.now() + COPY_IMAGE_WAIT_MS;
+      const initialImageUrl = getMainImage(false);
+      const initialImage = initialImageUrl && waitForAsset(getMainImageDataUrl(initialImageUrl), COPY_IMAGE_WAIT_MS);
+      const qrLink = getQrLink(id);
+      const qr = qrLink ? makeQrPng(qrLink) : Promise.resolve('');
       const titleInfo = await getTitle();
       if (pageUrl !== location.href) return;
       const title = titleInfo.title;
       const imgUrl = getMainImage();
-      const qrLink = getQrLink(id);
 
       if (!id && !title && !imgUrl) {
         throw new Error('未识别到商品信息，请确认在FastMoss/郑和数据/Kalodata商品详情页');
@@ -890,8 +905,9 @@
 
       // 先启动耗时操作，文本保底写入时图片和二维码可同时准备。
       const assets = Promise.all([
-        waitForAsset(getMainImageDataUrl(imgUrl), COPY_IMAGE_WAIT_MS),
-        qrLink ? waitForAsset(makeQrPng(qrLink), 800) : Promise.resolve(''),
+        (imgUrl === initialImageUrl && initialImage) ||
+          waitForAsset(getMainImageDataUrl(imgUrl), Math.max(0, imageDeadline - Date.now())),
+        qr,
       ]);
 
       // 阶段1：立即写入安全文本版（保底，绝对不乱码），避免图片处理期间手势过期后无内容
@@ -906,22 +922,10 @@
       const data = { id, title, imgUrl, qrLink, imgDataUrl, qrDataUrl };
       // 读取「标题安全模式」开关：默认开启=标题转纯ASCII（绝对不乱码，Não→Nao）；
       // 用户关闭后标题用数字实体保留完整重音（仅在 WPS 能正确解析实体时显示正常）
-      const safeTitle = await new Promise((resolve) => {
-        try {
-          if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-            chrome.storage.local.get({ fmSafeTitle: true }, (r) => resolve(r.fmSafeTitle !== false));
-            return;
-          }
-        } catch (e) { /* 忽略 */ }
-        resolve(true);
-      });
-
-      const html = buildHtml(data, safeTitle);
-      const fallbackHtml = buildSafeHtml(data); // execCommand 兜底专用（ASCII 标题 + ID零宽）
-      const text = buildPlainText(data);
+      const safeTitle = await safeTitleSetting;
 
       if (pageUrl !== location.href) return;
-      await writeClipboard(html, text, fallbackHtml);
+      await writeClipboard(data, safeTitle);
       if (imgUrl && !imgDataUrl) {
         showToast('已复制，主图暂未加载，图片列保留主图链接。稍后可重试。', true);
       } else if (IS_KALODATA && !imgDataUrl) {
@@ -936,7 +940,7 @@
         showToast('复制失败：' + (e && e.message ? e.message : e), true);
       }
     } finally {
-      txt.textContent = orig;
+      updateButtonLabel(btn, license);
       btn.disabled = false;
     }
   }
@@ -951,18 +955,27 @@
       removeButton();
       return;
     }
-    let license = null;
+    let enabled = true;
     try {
-      const settings = await chrome.storage.local.get({ [ENABLE_KEY]: true });
-      if (settings[ENABLE_KEY] !== false) license = await getActiveLicense();
+      const settings = await waitForAsset(chrome.storage.local.get({ [ENABLE_KEY]: true }), 1200);
+      enabled = settings[ENABLE_KEY] !== false;
     } catch (error) { /* 扩展未就绪时保持锁定 */ }
     if (update !== buttonUpdate || pageUrl !== location.href) return;
-    if (license) {
-      activeUntil = license.expiresAt;
-      ensureButton();
-      if (IS_KALODATA) prefetchKalodataImage(pageUrl);
-    } else {
+    if (!enabled) {
       removeButton();
+      return;
+    }
+    const btn = ensureButton();
+    const license = await readLicenseStatus();
+    if (update !== buttonUpdate || pageUrl !== location.href) return;
+    if (!btn.disabled) updateButtonLabel(btn, license);
+    if (license?.active) {
+      activeUntil = license.expiresAt;
+      prefetchMainImage(pageUrl, update);
+      const qrLink = getQrLink(getProductId());
+      if (qrLink) void makeQrPng(qrLink);
+    } else {
+      activeUntil = null;
     }
   }
 
@@ -974,12 +987,21 @@
     if (toast) toast.remove();
   }
 
-  async function getActiveLicense() {
+  async function readLicenseStatus() {
     try {
-      const status = await chrome.runtime.sendMessage({ type: 'license:status' });
-      return status?.active === true ? status : null;
+      const status = await waitForAsset(chrome.runtime.sendMessage({ type: 'license:status' }), 1200);
+      return typeof status?.active === 'boolean' ? status : null;
     } catch (error) {
       return null;
+    }
+  }
+
+  async function readSafeTitle() {
+    try {
+      const settings = await waitForAsset(chrome.storage.local.get({ fmSafeTitle: true }), 300);
+      return settings.fmSafeTitle !== false;
+    } catch (error) {
+      return true;
     }
   }
 
@@ -994,7 +1016,8 @@
       lastUrl = location.href;
       init();
     } else if (activeUntil !== null && Date.now() >= activeUntil) {
-      removeButton();
+      activeUntil = null;
+      init();
     }
   }, 800);
 })();
