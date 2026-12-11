@@ -24,7 +24,7 @@
 
   const BTN_ID = 'fm-copy-float-btn';
   const TOAST_ID = 'fm-copy-toast';
-  const VERSION = '4.3.7';
+  const VERSION = '4.3.8';
   const ENABLE_KEY = 'fmCopyEnabled';
   const SAFE_KEY = 'fmSafeTitle';
 
@@ -881,11 +881,11 @@
     const pageUrl = location.href;
     const revision = licenseRevision;
     const onCurrentPage = () => pageUrl === location.href && document.getElementById(BTN_ID) === btn;
-    const canWrite = () => onCurrentPage() && chrome.runtime?.id && copyEnabled &&
+    const canWrite = () => onCurrentPage() && chrome.runtime?.id && copyEnabled !== false &&
       revision === licenseRevision && licenseIsActive(licenseStatus);
     try {
       if (!licenseStatus) await requestLicenseStatus();
-      if (!onCurrentPage() || revision !== licenseRevision || !copyEnabled) return;
+      if (!onCurrentPage() || revision !== licenseRevision || copyEnabled === false) return;
       if (!licenseIsActive(licenseStatus)) {
         const message = !licenseStatus ? '暂时无法读取卡密状态，请稍后重试或刷新商品页。' :
           licenseStatus.expiresAt ? '卡密已到期，请在扩展弹窗输入新卡密。' :
@@ -919,7 +919,7 @@
       }
       if (!canWrite()) return;
       const data = { id, title, imgUrl, qrLink, imgDataUrl, qrDataUrl };
-      const safeTitle = safeTitlesEnabled;
+      const safeTitle = safeTitlesEnabled !== false;
       const writeStartedAt = performance.now();
       txt.textContent = '写入剪贴板…';
       try {
@@ -952,8 +952,9 @@
 
   // 页面切换路由或授权变化时重新检查按钮状态。
   let buttonUpdate = 0;
-  let copyEnabled = true;
-  let safeTitlesEnabled = true;
+  let copyEnabled;
+  let safeTitlesEnabled;
+  let preferencesReady;
   let licenseRevision = 0;
   let licenseStatus = null;
   let licenseRequest = null;
@@ -968,26 +969,24 @@
     licenseRequest = null;
   }
   async function init() {
+    if (!chrome.runtime?.id) return;
     const update = ++buttonUpdate;
     const pageUrl = location.href;
     if (!isProductDetailPage()) {
       removeButton();
       return;
     }
-    let settings;
-    try {
-      settings = await waitForAsset(chrome.storage.local.get({ [ENABLE_KEY]: true, [SAFE_KEY]: true }), 1200);
-    } catch (error) { /* 扩展未就绪时保持锁定 */ }
-    if (update !== buttonUpdate || pageUrl !== location.href) return;
-    if (settings) {
-      copyEnabled = settings[ENABLE_KEY] !== false;
-      safeTitlesEnabled = settings[SAFE_KEY] !== false;
+    if (copyEnabled === undefined || safeTitlesEnabled === undefined) {
+      preferencesReady ??= readPreferences();
+      await preferencesReady;
+      if (update !== buttonUpdate || pageUrl !== location.href || !chrome.runtime?.id) return;
     }
     if (!copyEnabled) {
       removeButton();
       return;
     }
     const btn = ensureButton();
+    if (!btn.disabled) updateButtonLabel(btn, licenseStatus);
     if (!licenseStatus) await requestLicenseStatus();
     if (update !== buttonUpdate || pageUrl !== location.href) return;
     if (!btn.disabled) updateButtonLabel(btn, licenseStatus);
@@ -996,6 +995,15 @@
       const qrLink = getQrLink(getProductId());
       if (qrLink) void makeQrPng(qrLink);
     }
+  }
+
+  async function readPreferences() {
+    let settings;
+    try {
+      settings = await waitForAsset(chrome.storage.local.get({ [ENABLE_KEY]: true, [SAFE_KEY]: true }), 1200);
+    } catch (error) { /* 读取失败时使用默认设置，授权仍需验证 */ }
+    copyEnabled ??= settings?.[ENABLE_KEY] !== false;
+    safeTitlesEnabled ??= settings?.[SAFE_KEY] !== false;
   }
 
   function removeButton() {
@@ -1036,14 +1044,18 @@
 
   let lastUrl = location.href;
   function refreshPageState() {
+    if (!chrome.runtime?.id) return;
     if (location.href !== lastUrl) {
       lastUrl = location.href;
       init();
-    } else if (licenseStatus?.active && !licenseIsActive(licenseStatus)) {
-      licenseStatus = { ...licenseStatus, active: false };
-      const btn = document.getElementById(BTN_ID);
-      if (btn && !btn.disabled) updateButtonLabel(btn, licenseStatus);
+      return;
     }
+    const expired = licenseStatus?.active && !licenseIsActive(licenseStatus);
+    if (expired) licenseStatus = { ...licenseStatus, active: false };
+    if (!copyEnabled || !isProductDetailPage()) return;
+    const btn = document.getElementById(BTN_ID);
+    if (!btn) updateButtonLabel(ensureButton(), licenseStatus);
+    else if (expired && !btn.disabled) updateButtonLabel(btn, licenseStatus);
   }
   window.navigation?.addEventListener('currententrychange', refreshPageState);
   window.addEventListener('pageshow', (event) => {
